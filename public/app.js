@@ -1726,7 +1726,7 @@ async function renderAdminView(root) {
           <div class="location-card-header" style="background:#0c0d0d;">MER Admin Portal Login</div>
           <div class="location-card-body" style="text-align:center;">
             <p style="margin-top:0;color:#555;font-size:14.5px;line-height:1.5;">
-              Sign in with your authorized <strong>@sr1companies.com</strong> or <strong>@maineequipmentrentals.com</strong> Google account to manage equipment inventory, rental rates, Price Sheet PDFs, and customer quote requests.
+              Sign in with your authorized company Google account
             </p>
             <div id="google-signin-btn-wrap" style="display:flex;justify-content:center;align-items:center;min-height:48px;margin:20px 0 12px;">
               <span style="color:#666;font-size:13.5px;">Loading Google Sign-In...</span>
