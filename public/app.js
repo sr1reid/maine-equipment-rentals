@@ -472,12 +472,8 @@ function getFilteredEquipment() {
   }
 
   if (f.category) {
-    const cLower = f.category.toLowerCase();
-    list = list.filter((item) => {
-      const itemCat = (item.category || '').toLowerCase();
-      const itemSub = (item.subcategory || '').toLowerCase();
-      return itemCat === cLower || itemCat.includes(cLower) || cLower.includes(itemCat) || itemSub.includes(cLower);
-    });
+    const cLower = f.category.trim().toLowerCase();
+    list = list.filter((item) => (item.category || '').trim().toLowerCase() === cLower);
   }
 
   if (f.vehicleType) {
