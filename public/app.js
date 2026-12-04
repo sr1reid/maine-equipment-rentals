@@ -73,14 +73,7 @@ const state = {
     perPage: 15,
     moreExpanded: false
   },
-  adminToken: sessionStorage.getItem('mer_admin_token') || '',
-  adminUser: (() => {
-    try {
-      return JSON.parse(sessionStorage.getItem('mer_admin_user') || 'null');
-    } catch {
-      return null;
-    }
-  })(),
+  adminUser: null,
   adminAllowedEmails: [],
   adminTab: 'inventory',
   adminLeads: [],
@@ -101,7 +94,45 @@ function escapeHtml(str) {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function sanitizeUrl(raw, fallback = '/images/categories/cta1.svg') {
+  if (!raw) return fallback;
+  const val = String(raw).trim();
+  if (val.startsWith('/') && !val.startsWith('//')) return val;
+  try {
+    const u = new URL(val);
+    if (u.protocol === 'https:' || u.protocol === 'http:') return u.toString();
+  } catch {
+    // invalid URL
+  }
+  return fallback;
+}
+
+const SAFE_RESUME_PREFIXES = [
+  'data:application/pdf;base64,',
+  'data:application/msword;base64,',
+  'data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,',
+  'data:text/plain;base64,'
+];
+
+function isSafeResumeData(raw) {
+  if (!raw || typeof raw !== 'string') return false;
+  return SAFE_RESUME_PREFIXES.some((p) => raw.startsWith(p));
+}
+
+function adminFetch(url, options = {}) {
+  const headers = {
+    'X-Requested-With': 'MER-Admin',
+    ...(options.headers || {})
+  };
+  return fetch(url, {
+    ...options,
+    credentials: 'same-origin',
+    headers
+  });
 }
 
 // Fetch initial data from API
@@ -312,10 +343,10 @@ function renderHomeView() {
 
   const brandsHtml = BRAND_PARTNERS.map((b) => {
     const localImg = `/images/brands/${b.slug}.svg`;
-    const imgSrc = b.remote || localImg;
+    const imgSrc = sanitizeUrl(b.remote || localImg, localImg);
     return `
       <div class="brand-card" data-make="${escapeHtml(b.name)}" role="button" tabindex="0" title="${escapeHtml(b.name)} rentals in Manchester and Hermon, ME">
-        <img src="${imgSrc}" alt="${escapeHtml(b.name)}" onerror="this.onerror=null;this.src='${localImg}';" />
+        <img src="${escapeHtml(imgSrc)}" alt="${escapeHtml(b.name)}" data-fallback-src="${escapeHtml(localImg)}" />
       </div>
     `;
   }).join('');
@@ -648,10 +679,10 @@ function renderUnitCard(unit) {
           ${unit.is_new ? '<span class="unit-badge-new">New</span>' : ''}
           <span class="unit-badge-branch">${escapeHtml(unit.location || 'Manchester & Hermon')}</span>
           <img
-            src="${escapeHtml(unit.image_url || '/images/categories/cta1.svg')}"
+            src="${escapeHtml(sanitizeUrl(unit.image_url, '/images/categories/cta1.svg'))}"
             alt="${escapeHtml(unit.title)} ${escapeHtml(unit.location)} Maine"
             loading="lazy"
-            onerror="if(this.src.includes('/v1/800x600/')){this.src=this.src.replace('/v1/800x600/','/v1/300x225/');}else{this.onerror=null;this.src='/images/categories/cta1.svg';}"
+            data-fallback-equipment="1"
           />
         </a>
         <a href="${detailUrl}" data-nav="${detailUrl}" class="unit-more-info-bar">
@@ -832,9 +863,9 @@ function renderDetailView(idOrOid) {
       <div class="detail-main-grid">
         <div class="detail-photo-box">
           <img
-            src="${escapeHtml(unit.image_url || '/images/categories/cta1.svg')}"
+            src="${escapeHtml(sanitizeUrl(unit.image_url, '/images/categories/cta1.svg'))}"
             alt="${escapeHtml(unit.title)}"
-            onerror="if(this.src.includes('/v1/800x600/')){this.src=this.src.replace('/v1/800x600/','/v1/300x225/');}else{this.onerror=null;this.src='/images/categories/cta1.svg';}"
+            data-fallback-equipment="1"
           />
         </div>
 
@@ -1909,6 +1940,18 @@ function bindStandardForm(formId, defaultLeadType, onSuccess) {
   const form = document.getElementById(formId);
   if (!form) return;
 
+  // Add invisible honeypot input to trap automated spam bots
+  if (!form.querySelector('input[name="company_website"]')) {
+    const hp = document.createElement('input');
+    hp.type = 'text';
+    hp.name = 'company_website';
+    hp.tabIndex = -1;
+    hp.autocomplete = 'off';
+    hp.setAttribute('aria-hidden', 'true');
+    hp.style.cssText = 'position:absolute;left:-9999px;width:1px;height:1px;opacity:0;pointer-events:none;';
+    form.appendChild(hp);
+  }
+
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const statusEl = form.querySelector('.form-status-msg');
@@ -1927,17 +1970,32 @@ function bindStandardForm(formId, defaultLeadType, onSuccess) {
       payload.career_interests = interests.join(', ');
     }
 
-    // Handle optional resume file upload
+    // Handle optional resume file upload with strict size & type checks
     const fileInput = form.querySelector('#career-resume-file');
     if (fileInput && fileInput.files && fileInput.files[0]) {
       const file = fileInput.files[0];
-      payload.resume_filename = file.name;
-      payload.resume_data = await new Promise((resolve) => {
+      if (file.size > 1.5 * 1024 * 1024) {
+        if (statusEl) {
+          statusEl.innerHTML = '<div style="background:#fee2e2;color:#991b1b;padding:12px;border-radius:4px;font-weight:700;">Resume file is too large (max 1.5 MB).</div>';
+        }
+        if (submitBtn) submitBtn.disabled = false;
+        return;
+      }
+      const dataUrl = await new Promise((resolve) => {
         const reader = new FileReader();
         reader.onload = () => resolve(reader.result);
         reader.onerror = () => resolve('');
         reader.readAsDataURL(file);
       });
+      if (!isSafeResumeData(dataUrl)) {
+        if (statusEl) {
+          statusEl.innerHTML = '<div style="background:#fee2e2;color:#991b1b;padding:12px;border-radius:4px;font-weight:700;">Unsupported file format. Please attach a PDF, DOC, DOCX, or TXT file.</div>';
+        }
+        if (submitBtn) submitBtn.disabled = false;
+        return;
+      }
+      payload.resume_filename = file.name;
+      payload.resume_data = dataUrl;
     }
 
     try {
@@ -1950,7 +2008,7 @@ function bindStandardForm(formId, defaultLeadType, onSuccess) {
       if (res.ok && data.ok) {
         if (statusEl) {
           statusEl.innerHTML = `<div style="background:#dcfce7;color:#166534;padding:12px;border-radius:4px;font-weight:700;">
-            ✓ Thank you! Your request (#${data.id}) has been received by our ${escapeHtml(payload.location_preference || 'Manchester')} team.
+            ✓ Thank you! Your request${data.id ? ` (#${escapeHtml(data.id)})` : ''} has been received by our ${escapeHtml(payload.location_preference || 'Manchester')} team.
           </div>`;
         }
         form.reset();
@@ -1993,30 +2051,22 @@ function waitForGoogleGsi(timeoutMs = 6000) {
 }
 
 async function renderAdminView(root) {
-  if (state.adminToken) {
-    try {
-      const meRes = await fetch('/api/admin/me', {
-        headers: { Authorization: `Bearer ${state.adminToken}` }
-      });
-      if (meRes.ok) {
-        const meData = await meRes.json();
-        state.adminUser = meData.user || state.adminUser;
-        state.adminAllowedEmails = meData.allowedEmails || [];
-        if (state.adminUser) {
-          sessionStorage.setItem('mer_admin_user', JSON.stringify(state.adminUser));
-        }
-      } else {
-        state.adminToken = '';
-        state.adminUser = null;
-        sessionStorage.removeItem('mer_admin_token');
-        sessionStorage.removeItem('mer_admin_user');
-      }
-    } catch {
-      // keep token on transient network error
+  // Always verify session via HttpOnly cookie on /api/admin/me
+  try {
+    const meRes = await adminFetch('/api/admin/me');
+    if (meRes.ok) {
+      const meData = await meRes.json();
+      state.adminUser = meData.user || null;
+      state.adminAllowedEmails = meData.allowedEmails || [];
+    } else {
+      state.adminUser = null;
+      state.adminAllowedEmails = [];
     }
+  } catch {
+    state.adminUser = null;
   }
 
-  if (!state.adminToken) {
+  if (!state.adminUser) {
     root.innerHTML = `
       <div class="interior-page" style="max-width:480px;">
         <div class="location-card">
@@ -2065,20 +2115,15 @@ async function renderAdminView(root) {
             return;
           }
           try {
-            const res = await fetch('/api/admin/google-login', {
+            const res = await adminFetch('/api/admin/google-login', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ credential: response.credential })
             });
             const data = await res.json();
-            if (res.ok && data.ok && data.token) {
-              state.adminToken = data.token;
-              state.adminUser = data.user || null;
+            if (res.ok && data.ok && data.user) {
+              state.adminUser = data.user;
               state.adminAllowedEmails = data.allowedEmails || [];
-              sessionStorage.setItem('mer_admin_token', data.token);
-              if (data.user) {
-                sessionStorage.setItem('mer_admin_user', JSON.stringify(data.user));
-              }
               renderAdminView(root);
             } else {
               errEl.textContent = data.error || 'Google sign-in failed.';
@@ -2105,9 +2150,7 @@ async function renderAdminView(root) {
 
   // Fetch leads if in leads tab
   if (state.adminTab === 'leads') {
-    const res = await fetch('/api/admin/leads', {
-      headers: { Authorization: `Bearer ${state.adminToken}` }
-    });
+    const res = await adminFetch('/api/admin/leads');
     if (res.ok) {
       const d = await res.json();
       state.adminLeads = d.leads || [];
@@ -2116,7 +2159,7 @@ async function renderAdminView(root) {
 
   const newLeadsCount = state.adminLeads.filter((l) => l.status === 'New').length;
   const userEmail = state.adminUser ? state.adminUser.email : '';
-  const userPicture = state.adminUser ? state.adminUser.picture : '';
+  const userPicture = state.adminUser ? sanitizeUrl(state.adminUser.picture, '') : '';
 
   root.innerHTML = `
     <div class="admin-bar">
@@ -2164,12 +2207,15 @@ async function renderAdminView(root) {
 
   const logoutBtn = document.getElementById('admin-logout-btn');
   if (logoutBtn) {
-    logoutBtn.addEventListener('click', () => {
-      state.adminToken = '';
+    logoutBtn.addEventListener('click', async () => {
+      try {
+        await adminFetch('/api/admin/logout', { method: 'POST' });
+      } catch {
+        // ignore network error
+      }
       state.adminUser = null;
       state.adminAllowedEmails = [];
-      sessionStorage.removeItem('mer_admin_token');
-      sessionStorage.removeItem('mer_admin_user');
+      state.adminLeads = [];
       if (window.google && window.google.accounts && window.google.accounts.id) {
         window.google.accounts.id.disableAutoSelect();
       }
@@ -2274,9 +2320,8 @@ function bindAdminInventoryEvents(root) {
       const id = btn.getAttribute('data-del-eq');
       const unit = state.equipment.find((u) => String(u.id) === String(id));
       if (!confirm(`Delete "${unit ? unit.title : id}" from inventory?`)) return;
-      const res = await fetch(`/api/admin/equipment/${id}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${state.adminToken}` }
+      const res = await adminFetch(`/api/admin/equipment/${id}`, {
+        method: 'DELETE'
       });
       if (res.ok) {
         await loadInitialData();
@@ -2425,11 +2470,10 @@ function openAdminEquipmentModal(unit, root) {
     const url = isEdit ? `/api/admin/equipment/${unit.id}` : '/api/admin/equipment';
     const method = isEdit ? 'PUT' : 'POST';
 
-    const res = await fetch(url, {
+    const res = await adminFetch(url, {
       method,
       headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${state.adminToken}`
+        'Content-Type': 'application/json'
       },
       body: JSON.stringify(payload)
     });
@@ -2466,7 +2510,7 @@ function renderAdminLeadsTab() {
           ${state.adminLeads.map((l) => `
             <tr>
               <td style="white-space:nowrap;">
-                <strong>#${l.id}</strong><br/>
+                <strong>#${escapeHtml(l.id)}</strong><br/>
                 <span style="font-size:11.5px;color:#64748b;">${escapeHtml(l.created_at || '')}</span>
               </td>
               <td><strong style="text-transform:uppercase;font-size:12px;">${escapeHtml(l.lead_type)}</strong></td>
@@ -2484,10 +2528,10 @@ function renderAdminLeadsTab() {
               </td>
               <td style="max-width:280px;">
                 <div>${escapeHtml(l.comments || '')}</div>
-                ${l.resume_filename && l.resume_data ? `<a href="${l.resume_data}" download="${escapeHtml(l.resume_filename)}" class="btn-filter-dark" style="margin-top:6px;padding:4px 8px;font-size:11px;">📎 Download ${escapeHtml(l.resume_filename)}</a>` : ''}
+                ${l.resume_filename && isSafeResumeData(l.resume_data) ? `<button type="button" data-download-lead-id="${escapeHtml(l.id)}" class="btn-filter-dark" style="margin-top:6px;padding:4px 8px;font-size:11px;">📎 Download ${escapeHtml(l.resume_filename)}</button>` : ''}
               </td>
               <td>
-                <select class="filter-select" data-lead-status="${l.id}" style="padding:5px 8px;font-size:13px;font-weight:700;">
+                <select class="filter-select" data-lead-status="${escapeHtml(l.id)}" style="padding:5px 8px;font-size:13px;font-weight:700;">
                   ${['New', 'Contacted', 'Quoted', 'Booked', 'Archived'].map((st) => `<option value="${st}" ${l.status === st ? 'selected' : ''}>${st}</option>`).join('')}
                 </select>
               </td>
@@ -2500,15 +2544,42 @@ function renderAdminLeadsTab() {
 }
 
 function bindAdminLeadsEvents(root) {
+  document.querySelectorAll('[data-download-lead-id]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.getAttribute('data-download-lead-id');
+      const lead = state.adminLeads.find((l) => String(l.id) === String(id));
+      if (!lead || !isSafeResumeData(lead.resume_data)) return;
+      try {
+        const commaIdx = lead.resume_data.indexOf(',');
+        const header = lead.resume_data.slice(0, commaIdx);
+        const mimeMatch = header.match(/^data:([^;]+);base64$/);
+        if (!mimeMatch) return;
+        const bin = atob(lead.resume_data.slice(commaIdx + 1));
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const blob = new Blob([bytes], { type: mimeMatch[1] });
+        const blobUrl = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.download = lead.resume_filename || 'resume';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+      } catch {
+        // ignore invalid base64
+      }
+    });
+  });
+
   document.querySelectorAll('[data-lead-status]').forEach((sel) => {
     sel.addEventListener('change', async (e) => {
       const id = sel.getAttribute('data-lead-status');
       const status = e.target.value;
-      await fetch(`/api/admin/leads/${id}`, {
+      await adminFetch(`/api/admin/leads/${id}`, {
         method: 'PUT',
         headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${state.adminToken}`
+          'Content-Type': 'application/json'
         },
         body: JSON.stringify({ status })
       });
@@ -2577,11 +2648,10 @@ function bindAdminSettingsEvents() {
       msgEl.textContent = 'Saving...';
       const fd = new FormData(form);
       const payload = Object.fromEntries(fd.entries());
-      const res = await fetch('/api/admin/settings', {
+      const res = await adminFetch('/api/admin/settings', {
         method: 'PUT',
         headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${state.adminToken}`
+          'Content-Type': 'application/json'
         },
         body: JSON.stringify(payload)
       });
@@ -2604,9 +2674,8 @@ function bindAdminSettingsEvents() {
   const regenBtn = document.getElementById('regen-pdf-btn');
   if (regenBtn) {
     regenBtn.addEventListener('click', async () => {
-      const res = await fetch('/api/admin/regenerate-pdf', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${state.adminToken}` }
+      const res = await adminFetch('/api/admin/regenerate-pdf', {
+        method: 'POST'
       });
       if (res.ok) {
         document.getElementById('pdf-regen-msg').textContent = '✓ Price Sheet PDF updated with latest rates!';
@@ -2619,6 +2688,40 @@ function bindAdminSettingsEvents() {
 // GLOBAL EVENT LISTENERS & INITIALIZATION
 // =========================================================
 document.addEventListener('DOMContentLoaded', async () => {
+  // Clean up any legacy sessionStorage auth items
+  try {
+    sessionStorage.removeItem('mer_admin_token');
+    sessionStorage.removeItem('mer_admin_user');
+  } catch {
+    // ignore
+  }
+
+  // CSP-compliant image error fallbacks (replaces inline onerror attributes)
+  document.addEventListener(
+    'error',
+    (e) => {
+      const img = e.target;
+      if (!img || img.tagName !== 'IMG') return;
+
+      const fallbackSrc = img.getAttribute('data-fallback-src');
+      if (fallbackSrc) {
+        img.removeAttribute('data-fallback-src');
+        img.src = fallbackSrc;
+        return;
+      }
+
+      if (img.hasAttribute('data-fallback-equipment')) {
+        if (img.src.includes('/v1/800x600/')) {
+          img.src = img.src.replace('/v1/800x600/', '/v1/300x225/');
+        } else {
+          img.removeAttribute('data-fallback-equipment');
+          img.src = '/images/categories/cta1.svg';
+        }
+      }
+    },
+    true
+  );
+
   // Mobile menu button
   const mobileBtn = document.getElementById('mobile-menu-toggle');
   const mainNav = document.getElementById('main-nav');

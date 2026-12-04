@@ -2,26 +2,22 @@
  * Cloudflare Pages Functions API Router (`functions/api/[[route]].js`)
  * Handles all `/api/*` endpoints using Cloudflare D1 (`env.DB`) and optional
  * email notifications via Resend (`env.RESEND_API_KEY`).
+ *
+ * Security controls:
+ * - Origin-restricted CORS (no wildcard `*`)
+ * - HttpOnly, Secure, SameSite=Strict HMAC-SHA256 admin session cookies (8h TTL)
+ * - CSRF Origin + X-Requested-With validation on all admin mutations
+ * - D1-backed SHA-256 IP rate limiting on lead submission & login endpoints
+ * - Strict input validation, size caps, URL/MIME allowlists, and email HTML escaping
  */
 
-function jsonResponse(data, status = 200) {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: {
-      'Content-Type': 'application/json; charset=utf-8',
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Admin-Token'
-    }
-  });
-}
-
-function parseNum(val) {
-  if (val === undefined || val === null || val === '') return null;
-  const cleaned = String(val).replace(/[,$]/g, '').trim();
-  const n = Number(cleaned);
-  return Number.isNaN(n) ? null : n;
-}
+const ALLOWED_ORIGINS = new Set([
+  'https://merbuild.com',
+  'https://www.merbuild.com',
+  'https://maine-equipment-rentals.pages.dev',
+  'https://maineequipmentrentals.com',
+  'https://www.maineequipmentrentals.com'
+]);
 
 const DEFAULT_ALLOWED_ADMIN_EMAILS = [
   'reid@sr1companies.com',
@@ -43,14 +39,171 @@ const DEFAULT_ALLOWED_ADMIN_EMAILS = [
   'tyler@maineequipmentrentals.com'
 ];
 
-const SESSION_TTL_SECONDS = 60 * 60 * 24; // 24 hours
+const SESSION_TTL_SECONDS = 60 * 60 * 8; // 8 hours
+const ALLOWED_LEAD_TYPES = new Set([
+  'contact',
+  'quote',
+  'availability',
+  'reservation',
+  'careers',
+  'privacy',
+  'rental'
+]);
+const ALLOWED_LEAD_STATUSES = new Set(['New', 'Contacted', 'Quoted', 'Booked', 'Archived']);
+const ALLOWED_EQUIPMENT_STATUSES = new Set(['Available', 'On Rent', 'Maintenance', 'Sold', 'Unavailable']);
+const ALLOWED_RESUME_PREFIXES = [
+  'data:application/pdf;base64,',
+  'data:application/msword;base64,',
+  'data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,',
+  'data:text/plain;base64,'
+];
+const MAX_JSON_BYTES = 64 * 1024; // 64 KB for regular API requests
+const MAX_LEAD_BYTES = 2.5 * 1024 * 1024; // 2.5 MB for leads with optional resume
+const MAX_RESUME_DATA_CHARS = 2.1 * 1024 * 1024; // ~1.5 MB binary file in base64
+
+function isTrustedOrigin(origin, requestUrl) {
+  if (!origin) return false;
+  if (ALLOWED_ORIGINS.has(origin)) return true;
+  try {
+    const reqOrigin = new URL(requestUrl).origin;
+    if (origin === reqOrigin) return true;
+    const parsed = new URL(origin);
+    if (
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost')
+    ) {
+      return true;
+    }
+    if (
+      parsed.protocol === 'https:' &&
+      parsed.hostname.endsWith('.maine-equipment-rentals.pages.dev')
+    ) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function buildSecurityHeaders(request, { noStore = false, extraHeaders = {} } = {}) {
+  const origin = request.headers.get('Origin') || '';
+  const headers = {
+    'Content-Type': 'application/json; charset=utf-8',
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'no-referrer',
+    'Vary': 'Origin',
+    ...extraHeaders
+  };
+
+  if (noStore) {
+    headers['Cache-Control'] = 'no-store, private';
+    headers['Pragma'] = 'no-cache';
+  }
+
+  if (origin && isTrustedOrigin(origin, request.url)) {
+    headers['Access-Control-Allow-Origin'] = origin;
+    headers['Access-Control-Allow-Credentials'] = 'true';
+    headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, DELETE, OPTIONS';
+    headers['Access-Control-Allow-Headers'] = 'Content-Type, X-Requested-With';
+  }
+
+  return headers;
+}
+
+function jsonResponse(request, data, status = 200, opts = {}) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: buildSecurityHeaders(request, opts)
+  });
+}
+
+function cleanStr(val, maxLen = 500) {
+  if (val === undefined || val === null) return '';
+  return String(val).replace(/\0/g, '').trim().slice(0, maxLen);
+}
+
+function cleanSingleLine(val, maxLen = 200) {
+  return cleanStr(val, maxLen).replace(/[\r\n]+/g, ' ').trim();
+}
+
+function escapeEmailHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function isValidEmail(email) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) && email.length <= 254;
+}
+
+function sanitizeImageUrl(raw) {
+  const val = cleanStr(raw, 500);
+  if (!val) return '/images/categories/cta1.svg';
+  if (val.startsWith('/') && !val.startsWith('//')) return val;
+  try {
+    const u = new URL(val);
+    if (u.protocol === 'https:' || u.protocol === 'http:') {
+      return u.toString();
+    }
+  } catch {
+    // fall through
+  }
+  return '/images/categories/cta1.svg';
+}
+
+function sanitizeFilename(raw) {
+  const base = cleanSingleLine(raw, 120)
+    .replace(/[/\\:*?"<>|]/g, '_')
+    .replace(/^\.+/, '');
+  return base || 'resume';
+}
+
+function parsePositiveInt(val) {
+  const n = Number(val);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+function parseNum(val) {
+  if (val === undefined || val === null || val === '') return null;
+  const cleaned = String(val).replace(/[,$]/g, '').trim();
+  const n = Number(cleaned);
+  return Number.isNaN(n) || !Number.isFinite(n) ? null : n;
+}
+
+async function readJsonBody(request, maxBytes = MAX_JSON_BYTES) {
+  const contentLength = Number(request.headers.get('Content-Length') || 0);
+  if (contentLength > maxBytes) {
+    return { error: 'Request payload is too large.', status: 413 };
+  }
+  const text = await request.text();
+  if (text.length > maxBytes) {
+    return { error: 'Request payload is too large.', status: 413 };
+  }
+  if (!text.trim()) {
+    return { data: {} };
+  }
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { error: 'Invalid JSON payload.', status: 400 };
+    }
+    return { data: parsed };
+  } catch {
+    return { error: 'Malformed JSON body.', status: 400 };
+  }
+}
 
 function parseAllowedEmails(raw) {
   if (!raw) return [];
   const items = String(raw)
     .split(/[\n,;]+/)
     .map((e) => e.trim().toLowerCase())
-    .filter((e) => e && e.includes('@'));
+    .filter((e) => isValidEmail(e));
   return Array.from(new Set(items));
 }
 
@@ -88,6 +241,65 @@ function base64UrlDecode(str) {
   return bytes;
 }
 
+async function sha256Hex(input) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function checkRateLimit(db, request, scope, maxRequests, windowSeconds) {
+  try {
+    await db
+      .prepare(`
+        CREATE TABLE IF NOT EXISTS rate_limits (
+          bucket TEXT PRIMARY KEY,
+          count INTEGER NOT NULL DEFAULT 0,
+          reset_at INTEGER NOT NULL
+        )
+      `)
+      .run();
+
+    const ip =
+      request.headers.get('CF-Connecting-IP') ||
+      request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() ||
+      'unknown';
+    const ipHash = (await sha256Hex(`${scope}:${ip}`)).slice(0, 32);
+    const bucket = `${scope}:${ipHash}`;
+    const now = Math.floor(Date.now() / 1000);
+
+    const existing = await db
+      .prepare('SELECT count, reset_at FROM rate_limits WHERE bucket = ?')
+      .bind(bucket)
+      .first();
+
+    if (!existing || existing.reset_at <= now) {
+      await db
+        .prepare(`
+          INSERT INTO rate_limits (bucket, count, reset_at)
+          VALUES (?, 1, ?)
+          ON CONFLICT(bucket) DO UPDATE SET count = 1, reset_at = excluded.reset_at
+        `)
+        .bind(bucket, now + windowSeconds)
+        .run();
+      return { allowed: true, retryAfter: 0 };
+    }
+
+    if (existing.count >= maxRequests) {
+      return { allowed: false, retryAfter: Math.max(1, existing.reset_at - now) };
+    }
+
+    await db
+      .prepare('UPDATE rate_limits SET count = count + 1 WHERE bucket = ?')
+      .bind(bucket)
+      .run();
+    return { allowed: true, retryAfter: 0 };
+  } catch (err) {
+    console.error('Rate limit check error:', err);
+    return { allowed: true, retryAfter: 0 };
+  }
+}
+
 async function getSessionSecret(env, db) {
   if (env.ADMIN_SESSION_SECRET) return env.ADMIN_SESSION_SECRET;
   const existing = await getSetting(db, 'admin_session_secret', '');
@@ -120,6 +332,47 @@ async function importHmacKey(secret) {
   );
 }
 
+function getSessionCookieName(request) {
+  try {
+    return new URL(request.url).protocol === 'https:' ? '__Host-mer_admin' : 'mer_admin';
+  } catch {
+    return '__Host-mer_admin';
+  }
+}
+
+function buildSessionCookieHeader(request, token, maxAgeSeconds) {
+  const isHttps = (() => {
+    try {
+      return new URL(request.url).protocol === 'https:';
+    } catch {
+      return true;
+    }
+  })();
+  const name = getSessionCookieName(request);
+  const parts = [
+    `${name}=${token}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Strict',
+    `Max-Age=${maxAgeSeconds}`
+  ];
+  if (isHttps) parts.push('Secure');
+  return parts.join('; ');
+}
+
+function parseCookies(cookieHeader) {
+  const out = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    if (k) out[k] = v;
+  }
+  return out;
+}
+
 async function signAdminSession(user, env, db) {
   const secret = await getSessionSecret(env, db);
   const key = await importHmacKey(secret);
@@ -137,11 +390,9 @@ async function signAdminSession(user, env, db) {
 }
 
 async function verifyAdminSession(request, env, db) {
-  const auth = request.headers.get('Authorization') || '';
-  let token = request.headers.get('X-Admin-Token') || '';
-  if (auth.toLowerCase().startsWith('bearer ')) {
-    token = auth.slice(7).trim();
-  }
+  const cookies = parseCookies(request.headers.get('Cookie') || '');
+  const cookieName = getSessionCookieName(request);
+  const token = cookies[cookieName] || '';
   if (!token || !token.includes('.')) return null;
 
   const parts = token.split('.');
@@ -177,6 +428,15 @@ async function verifyAdminSession(request, env, db) {
   }
 }
 
+function verifyCsrfHeaders(request) {
+  const origin = request.headers.get('Origin') || '';
+  if (origin && !isTrustedOrigin(origin, request.url)) {
+    return false;
+  }
+  const requestedWith = request.headers.get('X-Requested-With') || '';
+  return requestedWith === 'MER-Admin';
+}
+
 async function verifyGoogleIdToken(credential, expectedClientId) {
   const res = await fetch(
     `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`
@@ -199,27 +459,33 @@ async function verifyGoogleIdToken(credential, expectedClientId) {
   }
   return {
     email: String(info.email || '').trim().toLowerCase(),
-    name: String(info.name || info.email || '').trim(),
-    picture: String(info.picture || '').trim()
+    name: cleanSingleLine(info.name || info.email || '', 120),
+    picture: sanitizeImageUrl(info.picture || '')
   };
 }
 
 async function sendLeadNotificationEmail(env, db, lead) {
   if (!env.RESEND_API_KEY) return;
   try {
-    const notifyEmail = await getSetting(db, 'notification_email', 'info@maineequipmentrentals.com');
-    const subject = `[MER Website ${lead.lead_type.toUpperCase()}] ${lead.first_name} ${lead.last_name} (${lead.location_preference || 'Maine'})`;
+    const notifyRaw = await getSetting(db, 'notification_email', 'info@maineequipmentrentals.com');
+    const recipients = parseAllowedEmails(notifyRaw);
+    if (recipients.length === 0) return;
+
+    const subject = cleanSingleLine(
+      `[MER Website ${lead.lead_type.toUpperCase()}] ${lead.first_name} ${lead.last_name} (${lead.location_preference || 'Maine'})`,
+      180
+    );
     const html = `
-      <h2>New Website Submission: ${lead.lead_type.toUpperCase()}</h2>
-      <p><strong>Name:</strong> ${lead.first_name} ${lead.last_name}</p>
-      <p><strong>Email:</strong> ${lead.email}</p>
-      <p><strong>Phone:</strong> ${lead.phone || 'N/A'}</p>
-      <p><strong>Preferred Branch:</strong> ${lead.location_preference || 'Manchester'}</p>
-      ${lead.equipment_title ? `<p><strong>Equipment:</strong> ${lead.equipment_title}</p>` : ''}
-      ${lead.start_date ? `<p><strong>Requested Dates:</strong> ${lead.start_date} to ${lead.end_date || 'TBD'}</p>` : ''}
-      ${lead.delivery_option ? `<p><strong>Pickup / Delivery:</strong> ${lead.delivery_option}</p>` : ''}
-      ${lead.resume_filename ? `<p><strong>Resume Attached:</strong> ${lead.resume_filename}</p>` : ''}
-      <p><strong>Comments / Details:</strong><br>${(lead.comments || 'None').replace(/\n/g, '<br>')}</p>
+      <h2>New Website Submission: ${escapeEmailHtml(lead.lead_type.toUpperCase())}</h2>
+      <p><strong>Name:</strong> ${escapeEmailHtml(lead.first_name)} ${escapeEmailHtml(lead.last_name)}</p>
+      <p><strong>Email:</strong> ${escapeEmailHtml(lead.email)}</p>
+      <p><strong>Phone:</strong> ${escapeEmailHtml(lead.phone || 'N/A')}</p>
+      <p><strong>Preferred Branch:</strong> ${escapeEmailHtml(lead.location_preference || 'Manchester')}</p>
+      ${lead.equipment_title ? `<p><strong>Equipment:</strong> ${escapeEmailHtml(lead.equipment_title)}</p>` : ''}
+      ${lead.start_date ? `<p><strong>Requested Dates:</strong> ${escapeEmailHtml(lead.start_date)} to ${escapeEmailHtml(lead.end_date || 'TBD')}</p>` : ''}
+      ${lead.delivery_option ? `<p><strong>Pickup / Delivery:</strong> ${escapeEmailHtml(lead.delivery_option)}</p>` : ''}
+      ${lead.resume_filename ? `<p><strong>Resume Attached:</strong> ${escapeEmailHtml(lead.resume_filename)}</p>` : ''}
+      <p><strong>Comments / Details:</strong><br>${escapeEmailHtml(lead.comments || 'None').replace(/\n/g, '<br>')}</p>
     `;
     await fetch('https://api.resend.com/emails', {
       method: 'POST',
@@ -229,8 +495,8 @@ async function sendLeadNotificationEmail(env, db, lead) {
       },
       body: JSON.stringify({
         from: env.NOTIFICATION_FROM_EMAIL || 'Maine Equipment Rentals <notifications@maineequipmentrentals.com>',
-        to: [notifyEmail],
-        reply_to: lead.email,
+        to: recipients,
+        reply_to: cleanSingleLine(lead.email, 254),
         subject,
         html
       })
@@ -245,12 +511,15 @@ export async function onRequest(context) {
   const method = request.method.toUpperCase();
 
   if (method === 'OPTIONS') {
-    return jsonResponse({ ok: true });
+    return new Response(null, {
+      status: 204,
+      headers: buildSecurityHeaders(request, { noStore: true })
+    });
   }
 
   const db = env.DB;
   if (!db) {
-    return jsonResponse({ error: 'Cloudflare D1 database binding (DB) is not configured.' }, 500);
+    return jsonResponse(request, { error: 'Service temporarily unavailable.' }, 500, { noStore: true });
   }
 
   const routeParts = Array.isArray(params.route) ? params.route : (params.route ? [params.route] : []);
@@ -263,53 +532,113 @@ export async function onRequest(context) {
         .prepare('SELECT * FROM equipment ORDER BY is_featured DESC, id ASC')
         .all();
       const items = results || [];
-      return jsonResponse({ items, equipment: items });
+      return jsonResponse(request, { items, equipment: items });
     }
 
-    // GET /api/settings (public safe settings)
+    // GET /api/settings (public safe settings only)
     if (route === 'settings' && method === 'GET') {
       const { results } = await db
-        .prepare("SELECT key, value FROM site_settings WHERE key NOT IN ('admin_password', 'admin_allowed_emails', 'admin_session_secret')")
+        .prepare("SELECT key, value FROM site_settings WHERE key IN ('manchester_phone', 'hermon_phone', 'notification_email')")
         .all();
       const settings = {};
       for (const row of results || []) {
         settings[row.key] = row.value;
       }
-      return jsonResponse({ settings });
+      return jsonResponse(request, { settings });
     }
 
-    // POST /api/leads
+    // POST /api/leads (rate-limited + validated + honeypot)
     if (route === 'leads' && method === 'POST') {
-      const body = await request.json();
+      const origin = request.headers.get('Origin') || '';
+      if (origin && !isTrustedOrigin(origin, request.url)) {
+        return jsonResponse(request, { error: 'Forbidden origin.' }, 403, { noStore: true });
+      }
+
+      const limit = await checkRateLimit(db, request, 'leads', 5, 600);
+      if (!limit.allowed) {
+        return jsonResponse(
+          request,
+          { error: 'Too many requests. Please wait a few minutes or call 207.621.2160.' },
+          429,
+          { noStore: true, extraHeaders: { 'Retry-After': String(limit.retryAfter) } }
+        );
+      }
+
+      const parsed = await readJsonBody(request, MAX_LEAD_BYTES);
+      if (parsed.error) {
+        return jsonResponse(request, { error: parsed.error }, parsed.status, { noStore: true });
+      }
+      const body = parsed.data;
+
+      // Silent honeypot trap for automated spam bots
+      if (cleanStr(body.company_website, 100)) {
+        return jsonResponse(request, { ok: true, id: 0, message: 'Inquiry saved.' }, 200, { noStore: true });
+      }
+
+      const rawType = cleanSingleLine(body.lead_type || 'contact', 40).toLowerCase();
+      const leadType = ALLOWED_LEAD_TYPES.has(rawType) ? rawType : 'contact';
+      const resumeData = cleanStr(body.resume_data || '', MAX_RESUME_DATA_CHARS + 10);
+      let safeResumeData = '';
+      let safeResumeFilename = '';
+
+      if (resumeData) {
+        if (resumeData.length > MAX_RESUME_DATA_CHARS) {
+          return jsonResponse(
+            request,
+            { error: 'Resume attachment is too large (max 1.5 MB).' },
+            400,
+            { noStore: true }
+          );
+        }
+        const allowedPrefix = ALLOWED_RESUME_PREFIXES.find((p) => resumeData.startsWith(p));
+        if (!allowedPrefix) {
+          return jsonResponse(
+            request,
+            { error: 'Unsupported resume file type. Please upload PDF, DOC, DOCX, or TXT.' },
+            400,
+            { noStore: true }
+          );
+        }
+        const b64Part = resumeData.slice(allowedPrefix.length);
+        if (!/^[A-Za-z0-9+/=\s]+$/.test(b64Part)) {
+          return jsonResponse(request, { error: 'Invalid resume attachment encoding.' }, 400, { noStore: true });
+        }
+        safeResumeData = resumeData;
+        safeResumeFilename = sanitizeFilename(body.resume_filename || 'resume.pdf');
+      }
+
       const lead = {
-        lead_type: String(body.lead_type || 'contact').trim(),
-        equipment_id: body.equipment_id ? Number(body.equipment_id) : null,
-        equipment_title: String(body.equipment_title || '').trim(),
-        first_name: String(body.first_name || '').trim(),
-        last_name: String(body.last_name || '').trim(),
-        email: String(body.email || '').trim(),
-        phone: String(body.phone || '').trim(),
-        address: String(body.address || '').trim(),
-        city: String(body.city || '').trim(),
-        state: String(body.state || '').trim(),
-        zip: String(body.zip || '').trim(),
-        location_preference: String(body.location_preference || body.preferred_location || 'Manchester').trim(),
-        start_date: String(body.start_date || '').trim(),
-        end_date: String(body.end_date || '').trim(),
-        delivery_option: String(body.delivery_option || 'Customer Pickup').trim(),
-        license_number: String(body.license_number || '').trim(),
-        license_state: String(body.license_state || '').trim(),
-        license_expiration: String(body.license_expiration || '').trim(),
-        birthday: String(body.birthday || '').trim(),
-        career_interests: String(body.career_interests || '').trim(),
-        resume_filename: String(body.resume_filename || '').trim(),
-        resume_data: String(body.resume_data || '').trim(),
-        comments: String(body.comments || '').trim(),
+        lead_type: leadType,
+        equipment_id: parsePositiveInt(body.equipment_id),
+        equipment_title: cleanSingleLine(body.equipment_title || '', 160),
+        first_name: cleanSingleLine(body.first_name || '', 80),
+        last_name: cleanSingleLine(body.last_name || '', 80),
+        email: cleanSingleLine(body.email || '', 254).toLowerCase(),
+        phone: cleanSingleLine(body.phone || '', 40),
+        address: cleanSingleLine(body.address || '', 200),
+        city: cleanSingleLine(body.city || '', 80),
+        state: cleanSingleLine(body.state || '', 40),
+        zip: cleanSingleLine(body.zip || '', 20),
+        location_preference: cleanSingleLine(body.location_preference || body.preferred_location || 'Manchester', 60),
+        start_date: cleanSingleLine(body.start_date || '', 30),
+        end_date: cleanSingleLine(body.end_date || '', 30),
+        delivery_option: cleanSingleLine(body.delivery_option || 'Customer Pickup', 60),
+        license_number: cleanSingleLine(body.license_number || '', 60),
+        license_state: cleanSingleLine(body.license_state || '', 30),
+        license_expiration: cleanSingleLine(body.license_expiration || '', 30),
+        birthday: cleanSingleLine(body.birthday || '', 30),
+        career_interests: cleanSingleLine(body.career_interests || '', 240),
+        resume_filename: safeResumeFilename,
+        resume_data: safeResumeData,
+        comments: cleanStr(body.comments || '', 3000),
         newsletter_opt_in: body.newsletter_opt_in ? 1 : 0
       };
 
       if (!lead.first_name || !lead.last_name || !lead.email) {
-        return jsonResponse({ error: 'First name, last name, and email are required.' }, 400);
+        return jsonResponse(request, { error: 'First name, last name, and email are required.' }, 400, { noStore: true });
+      }
+      if (!isValidEmail(lead.email)) {
+        return jsonResponse(request, { error: 'Please enter a valid email address.' }, 400, { noStore: true });
       }
 
       const info = await db
@@ -352,76 +681,152 @@ export async function onRequest(context) {
 
       await sendLeadNotificationEmail(env, db, lead);
 
-      return jsonResponse({
-        ok: true,
-        id: info?.meta?.last_row_id || null,
-        message: 'Inquiry saved and notification queued.'
-      });
+      return jsonResponse(
+        request,
+        {
+          ok: true,
+          id: info?.meta?.last_row_id || null,
+          message: 'Inquiry saved and notification queued.'
+        },
+        200,
+        { noStore: true }
+      );
     }
 
     // GET /api/admin/auth-config (public Google OAuth Client ID for login screen)
     if (route === 'admin/auth-config' && method === 'GET') {
-      return jsonResponse({
-        googleClientId: String(env.GOOGLE_CLIENT_ID || '').trim()
-      });
+      return jsonResponse(
+        request,
+        { googleClientId: String(env.GOOGLE_CLIENT_ID || '').trim() },
+        200,
+        { noStore: true }
+      );
+    }
+
+    // POST /api/admin/logout (clears HttpOnly session cookie)
+    if (route === 'admin/logout' && method === 'POST') {
+      if (!verifyCsrfHeaders(request)) {
+        return jsonResponse(request, { error: 'Forbidden request.' }, 403, { noStore: true });
+      }
+      return jsonResponse(
+        request,
+        { ok: true },
+        200,
+        {
+          noStore: true,
+          extraHeaders: { 'Set-Cookie': buildSessionCookieHeader(request, '', 0) }
+        }
+      );
     }
 
     // POST /api/admin/google-login
     if (route === 'admin/google-login' && method === 'POST') {
+      if (!verifyCsrfHeaders(request)) {
+        return jsonResponse(request, { error: 'Forbidden request.' }, 403, { noStore: true });
+      }
+
+      const limit = await checkRateLimit(db, request, 'admin_login', 15, 600);
+      if (!limit.allowed) {
+        return jsonResponse(
+          request,
+          { error: 'Too many sign-in attempts. Please wait a few minutes and try again.' },
+          429,
+          { noStore: true, extraHeaders: { 'Retry-After': String(limit.retryAfter) } }
+        );
+      }
+
       const expectedClientId = String(env.GOOGLE_CLIENT_ID || '').trim();
       if (!expectedClientId) {
         return jsonResponse(
+          request,
           { error: 'Google Sign-In is not configured yet (missing GOOGLE_CLIENT_ID).' },
-          503
+          503,
+          { noStore: true }
         );
       }
-      const body = await request.json();
-      const credential = String(body.credential || '').trim();
+
+      const parsed = await readJsonBody(request, MAX_JSON_BYTES);
+      if (parsed.error) {
+        return jsonResponse(request, { error: parsed.error }, parsed.status, { noStore: true });
+      }
+
+      const credential = cleanStr(parsed.data.credential || '', 8192);
       if (!credential) {
-        return jsonResponse({ error: 'Missing Google sign-in credential.' }, 400);
+        return jsonResponse(request, { error: 'Missing Google sign-in credential.' }, 400, { noStore: true });
       }
 
       const verified = await verifyGoogleIdToken(credential, expectedClientId);
       if (verified.error) {
-        return jsonResponse({ error: verified.error }, 401);
+        return jsonResponse(request, { error: verified.error }, 401, { noStore: true });
       }
 
       const allowedEmails = await getAllowedAdminEmails(db);
       if (!allowedEmails.includes(verified.email)) {
         return jsonResponse(
+          request,
           {
             error: `Access denied. ${verified.email} is not authorized to access the MER Admin Portal.`
           },
-          403
+          403,
+          { noStore: true }
         );
       }
 
-      const token = await signAdminSession(verified, env, db);
-      return jsonResponse({
-        ok: true,
-        token,
-        user: verified,
-        allowedEmails
-      });
+      const sessionToken = await signAdminSession(verified, env, db);
+      return jsonResponse(
+        request,
+        {
+          ok: true,
+          user: verified,
+          allowedEmails
+        },
+        200,
+        {
+          noStore: true,
+          extraHeaders: {
+            'Set-Cookie': buildSessionCookieHeader(request, sessionToken, SESSION_TTL_SECONDS)
+          }
+        }
+      );
     }
 
     // Protected Admin Endpoints below
     if (route.startsWith('admin/')) {
+      if (method !== 'GET' && !verifyCsrfHeaders(request)) {
+        return jsonResponse(request, { error: 'Forbidden cross-site request.' }, 403, { noStore: true });
+      }
+
       const adminUser = await verifyAdminSession(request, env, db);
       if (!adminUser) {
-        return jsonResponse({ error: 'Unauthorized. Please sign in with an authorized Google account.' }, 401);
+        return jsonResponse(
+          request,
+          { error: 'Unauthorized. Please sign in with an authorized Google account.' },
+          401,
+          { noStore: true }
+        );
       }
 
       // GET /api/admin/me
       if (route === 'admin/me' && method === 'GET') {
         const allowedEmails = await getAllowedAdminEmails(db);
-        return jsonResponse({ ok: true, user: adminUser, allowedEmails });
+        return jsonResponse(request, { ok: true, user: adminUser, allowedEmails }, 200, { noStore: true });
       }
 
       // POST /api/admin/equipment
       if (route === 'admin/equipment' && method === 'POST') {
-        const b = await request.json();
-        const cat = String(b.category || 'Excavators').trim();
+        const parsed = await readJsonBody(request, MAX_JSON_BYTES);
+        if (parsed.error) {
+          return jsonResponse(request, { error: parsed.error }, parsed.status, { noStore: true });
+        }
+        const b = parsed.data;
+        const title = cleanSingleLine(b.title || '', 160);
+        if (!title) {
+          return jsonResponse(request, { error: 'Equipment title is required.' }, 400, { noStore: true });
+        }
+        const cat = cleanSingleLine(b.category || 'Excavators', 100);
+        const status = ALLOWED_EQUIPMENT_STATUSES.has(cleanSingleLine(b.status || 'Available', 40))
+          ? cleanSingleLine(b.status || 'Available', 40)
+          : 'Available';
         await db
           .prepare(`
             INSERT INTO equipment (
@@ -433,42 +838,57 @@ export async function onRequest(context) {
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
           `)
           .bind(
-            String(b.title || '').trim(),
-            String(b.stock_number || '').trim(),
-            String(b.make || '').trim(),
-            String(b.model || '').trim(),
-            b.year ? Number(b.year) : null,
+            title,
+            cleanSingleLine(b.stock_number || '', 60),
+            cleanSingleLine(b.make || '', 80),
+            cleanSingleLine(b.model || '', 100),
+            b.year ? parsePositiveInt(b.year) : null,
             cat,
-            String(b.subcategory || cat).trim(),
-            String(b.vehicle_type || cat).trim(),
-            String(b.condition || 'Rental').trim(),
-            String(b.location || 'Manchester & Hermon, ME').trim(),
+            cleanSingleLine(b.subcategory || cat, 100),
+            cleanSingleLine(b.vehicle_type || cat, 100),
+            cleanSingleLine(b.condition || 'Rental', 40),
+            cleanSingleLine(b.location || 'Manchester & Hermon, ME', 100),
             parseNum(b.daily_rate),
             parseNum(b.weekend_rate),
             parseNum(b.weekly_rate),
             parseNum(b.monthly_rate),
-            String(b.summary_specs || '').trim(),
-            String(b.general_info || 'No Description is Available for this Unit').trim(),
-            String(b.fuel_type || '').trim() || null,
-            String(b.engine || '').trim() || null,
-            String(b.horsepower || '').trim() || null,
-            String(b.weight || '').trim() || null,
-            String(b.lift_capacity || '').trim() || null,
-            String(b.image_url || '/images/categories/cta1.svg').trim(),
-            String(b.status || 'Available').trim(),
+            cleanStr(b.summary_specs || '', 500),
+            cleanStr(b.general_info || 'No Description is Available for this Unit', 4000),
+            cleanSingleLine(b.fuel_type || '', 60) || null,
+            cleanSingleLine(b.engine || '', 100) || null,
+            cleanSingleLine(b.horsepower || '', 60) || null,
+            cleanSingleLine(b.weight || '', 60) || null,
+            cleanSingleLine(b.lift_capacity || '', 60) || null,
+            sanitizeImageUrl(b.image_url),
+            status,
             b.is_new ? 1 : 0,
             b.is_featured !== false ? 1 : 0
           )
           .run();
-        return jsonResponse({ ok: true });
+        return jsonResponse(request, { ok: true }, 200, { noStore: true });
       }
 
       // PUT or DELETE /api/admin/equipment/:id
       if (routeParts[0] === 'admin' && routeParts[1] === 'equipment' && routeParts[2]) {
-        const eqId = Number(routeParts[2]);
+        const eqId = parsePositiveInt(routeParts[2]);
+        if (!eqId) {
+          return jsonResponse(request, { error: 'Invalid equipment ID.' }, 400, { noStore: true });
+        }
+
         if (method === 'PUT') {
-          const b = await request.json();
-          const cat = String(b.category || 'Excavators').trim();
+          const parsed = await readJsonBody(request, MAX_JSON_BYTES);
+          if (parsed.error) {
+            return jsonResponse(request, { error: parsed.error }, parsed.status, { noStore: true });
+          }
+          const b = parsed.data;
+          const title = cleanSingleLine(b.title || '', 160);
+          if (!title) {
+            return jsonResponse(request, { error: 'Equipment title is required.' }, 400, { noStore: true });
+          }
+          const cat = cleanSingleLine(b.category || 'Excavators', 100);
+          const status = ALLOWED_EQUIPMENT_STATUSES.has(cleanSingleLine(b.status || 'Available', 40))
+            ? cleanSingleLine(b.status || 'Available', 40)
+            : 'Available';
           await db
             .prepare(`
               UPDATE equipment SET
@@ -480,58 +900,72 @@ export async function onRequest(context) {
               WHERE id = ?
             `)
             .bind(
-              String(b.title || '').trim(),
-              String(b.stock_number || '').trim(),
-              String(b.make || '').trim(),
-              String(b.model || '').trim(),
+              title,
+              cleanSingleLine(b.stock_number || '', 60),
+              cleanSingleLine(b.make || '', 80),
+              cleanSingleLine(b.model || '', 100),
               cat,
-              String(b.vehicle_type || cat).trim(),
-              String(b.location || 'Manchester & Hermon, ME').trim(),
+              cleanSingleLine(b.vehicle_type || cat, 100),
+              cleanSingleLine(b.location || 'Manchester & Hermon, ME', 100),
               parseNum(b.daily_rate),
               parseNum(b.weekend_rate),
               parseNum(b.weekly_rate),
               parseNum(b.monthly_rate),
-              String(b.summary_specs || '').trim(),
-              String(b.general_info || 'No Description is Available for this Unit').trim(),
-              String(b.fuel_type || '').trim() || null,
-              String(b.horsepower || '').trim() || null,
-              String(b.weight || '').trim() || null,
-              String(b.image_url || '/images/categories/cta1.svg').trim(),
-              String(b.status || 'Available').trim(),
+              cleanStr(b.summary_specs || '', 500),
+              cleanStr(b.general_info || 'No Description is Available for this Unit', 4000),
+              cleanSingleLine(b.fuel_type || '', 60) || null,
+              cleanSingleLine(b.horsepower || '', 60) || null,
+              cleanSingleLine(b.weight || '', 60) || null,
+              sanitizeImageUrl(b.image_url),
+              status,
               eqId
             )
             .run();
-          return jsonResponse({ ok: true });
+          return jsonResponse(request, { ok: true }, 200, { noStore: true });
         }
 
         if (method === 'DELETE') {
           await db.prepare('DELETE FROM equipment WHERE id = ?').bind(eqId).run();
-          return jsonResponse({ ok: true });
+          return jsonResponse(request, { ok: true }, 200, { noStore: true });
         }
       }
 
       // GET /api/admin/leads
       if (route === 'admin/leads' && method === 'GET') {
         const { results } = await db
-          .prepare('SELECT * FROM leads ORDER BY created_at DESC, id DESC')
+          .prepare('SELECT * FROM leads ORDER BY created_at DESC, id DESC LIMIT 500')
           .all();
-        return jsonResponse({ leads: results || [] });
+        return jsonResponse(request, { leads: results || [] }, 200, { noStore: true });
       }
 
       // PUT /api/admin/leads/:id
       if (routeParts[0] === 'admin' && routeParts[1] === 'leads' && routeParts[2] && method === 'PUT') {
-        const leadId = Number(routeParts[2]);
-        const body = await request.json();
+        const leadId = parsePositiveInt(routeParts[2]);
+        if (!leadId) {
+          return jsonResponse(request, { error: 'Invalid lead ID.' }, 400, { noStore: true });
+        }
+        const parsed = await readJsonBody(request, MAX_JSON_BYTES);
+        if (parsed.error) {
+          return jsonResponse(request, { error: parsed.error }, parsed.status, { noStore: true });
+        }
+        const nextStatus = cleanSingleLine(parsed.data.status || '', 40);
+        if (!ALLOWED_LEAD_STATUSES.has(nextStatus)) {
+          return jsonResponse(request, { error: 'Invalid lead status.' }, 400, { noStore: true });
+        }
         await db
           .prepare('UPDATE leads SET status = ? WHERE id = ?')
-          .bind(String(body.status || 'Contacted'), leadId)
+          .bind(nextStatus, leadId)
           .run();
-        return jsonResponse({ ok: true });
+        return jsonResponse(request, { ok: true }, 200, { noStore: true });
       }
 
       // PUT /api/admin/settings
       if (route === 'admin/settings' && method === 'PUT') {
-        const body = await request.json();
+        const parsed = await readJsonBody(request, MAX_JSON_BYTES);
+        if (parsed.error) {
+          return jsonResponse(request, { error: parsed.error }, parsed.status, { noStore: true });
+        }
+        const body = parsed.data;
         const allowedKeys = new Set([
           'notification_email',
           'manchester_phone',
@@ -543,19 +977,34 @@ export async function onRequest(context) {
           if (!allowedKeys.has(key)) continue;
           if (value === undefined || value === null || value === '') continue;
 
-          let finalVal = String(value).trim();
+          let finalVal = cleanStr(value, 4000);
           if (key === 'admin_allowed_emails') {
-            const parsed = parseAllowedEmails(finalVal);
-            if (parsed.length === 0) {
+            const parsedEmails = parseAllowedEmails(finalVal);
+            if (parsedEmails.length === 0) {
               return jsonResponse(
+                request,
                 { error: 'At least one valid authorized admin email address is required.' },
-                400
+                400,
+                { noStore: true }
               );
             }
-            if (!parsed.includes(adminUser.email)) {
-              parsed.unshift(adminUser.email);
+            if (!parsedEmails.includes(adminUser.email)) {
+              parsedEmails.unshift(adminUser.email);
             }
-            finalVal = parsed.join('\n');
+            finalVal = parsedEmails.join('\n');
+          } else if (key === 'notification_email') {
+            const parsedNotify = parseAllowedEmails(finalVal);
+            if (parsedNotify.length === 0) {
+              return jsonResponse(
+                request,
+                { error: 'Please provide at least one valid notification email address.' },
+                400,
+                { noStore: true }
+              );
+            }
+            finalVal = parsedNotify.join(', ');
+          } else {
+            finalVal = cleanSingleLine(finalVal, 40);
           }
 
           await db
@@ -568,20 +1017,26 @@ export async function onRequest(context) {
             .run();
         }
         const allowedEmails = await getAllowedAdminEmails(db);
-        return jsonResponse({ ok: true, allowedEmails });
+        return jsonResponse(request, { ok: true, allowedEmails }, 200, { noStore: true });
       }
 
       // POST /api/admin/regenerate-pdf
       if (route === 'admin/regenerate-pdf' && method === 'POST') {
-        return jsonResponse({
-          ok: true,
-          message: 'Interactive Price Sheet and live inventory rates updated.'
-        });
+        return jsonResponse(
+          request,
+          {
+            ok: true,
+            message: 'Interactive Price Sheet and live inventory rates updated.'
+          },
+          200,
+          { noStore: true }
+        );
       }
     }
 
-    return jsonResponse({ error: `Endpoint /api/${route} not found.` }, 404);
+    return jsonResponse(request, { error: 'Not found.' }, 404, { noStore: true });
   } catch (err) {
-    return jsonResponse({ error: err.message || 'Internal Server Error' }, 500);
+    console.error('API Error:', err);
+    return jsonResponse(request, { error: 'Internal Server Error' }, 500, { noStore: true });
   }
 }
