@@ -8,8 +8,9 @@ pages_build_output_dir = "public"
 [[d1_databases]]
 binding = "DB"
 database_name = "maine-equipment-rentals-db"
-database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+database_id = "64f2f308-7673-4c12-adfb-1e8bfd1148dd"
 
 [vars]
 NOTIFICATION_FROM_EMAIL = "Maine Equipment Rentals <notifications@maineequipmentrentals.com>"
+GOOGLE_CLIENT_ID = "766852233912-g0hv4ilbbtg0b21g17smakv42r8egb3h.apps.googleusercontent.com"
 # Optional: Add RESEND_API_KEY via `npx wrangler pages secret put RESEND_API_KEY` for instant email notifications

@@ -74,6 +74,14 @@ const state = {
     moreExpanded: false
   },
   adminToken: sessionStorage.getItem('mer_admin_token') || '',
+  adminUser: (() => {
+    try {
+      return JSON.parse(sessionStorage.getItem('mer_admin_user') || 'null');
+    } catch {
+      return null;
+    }
+  })(),
+  adminAllowedEmails: [],
   adminTab: 'inventory',
   adminLeads: [],
   adminSearch: ''
@@ -1668,46 +1676,133 @@ function bindStandardForm(formId, defaultLeadType, onSuccess) {
 // =========================================================
 // ADMIN PORTAL (/admin)
 // =========================================================
+function waitForGoogleGsi(timeoutMs = 6000) {
+  return new Promise((resolve) => {
+    if (window.google && window.google.accounts && window.google.accounts.id) {
+      resolve(window.google.accounts.id);
+      return;
+    }
+    const start = Date.now();
+    const timer = setInterval(() => {
+      if (window.google && window.google.accounts && window.google.accounts.id) {
+        clearInterval(timer);
+        resolve(window.google.accounts.id);
+      } else if (Date.now() - start >= timeoutMs) {
+        clearInterval(timer);
+        resolve(null);
+      }
+    }, 100);
+  });
+}
+
 async function renderAdminView(root) {
+  if (state.adminToken) {
+    try {
+      const meRes = await fetch('/api/admin/me', {
+        headers: { Authorization: `Bearer ${state.adminToken}` }
+      });
+      if (meRes.ok) {
+        const meData = await meRes.json();
+        state.adminUser = meData.user || state.adminUser;
+        state.adminAllowedEmails = meData.allowedEmails || [];
+        if (state.adminUser) {
+          sessionStorage.setItem('mer_admin_user', JSON.stringify(state.adminUser));
+        }
+      } else {
+        state.adminToken = '';
+        state.adminUser = null;
+        sessionStorage.removeItem('mer_admin_token');
+        sessionStorage.removeItem('mer_admin_user');
+      }
+    } catch {
+      // keep token on transient network error
+    }
+  }
+
   if (!state.adminToken) {
     root.innerHTML = `
-      <div class="interior-page" style="max-width:460px;">
+      <div class="interior-page" style="max-width:480px;">
         <div class="location-card">
           <div class="location-card-header" style="background:#0c0d0d;">MER Admin Portal Login</div>
-          <div class="location-card-body">
-            <p style="margin-top:0;color:#555;font-size:14.5px;">
-              Sign in to manage equipment inventory, Daily/Weekly/Monthly rental rates, Price Sheet PDFs, and customer quote requests.
+          <div class="location-card-body" style="text-align:center;">
+            <p style="margin-top:0;color:#555;font-size:14.5px;line-height:1.5;">
+              Sign in with your authorized <strong>@sr1companies.com</strong> or <strong>@maineequipmentrentals.com</strong> Google account to manage equipment inventory, rental rates, Price Sheet PDFs, and customer quote requests.
             </p>
-            <form id="admin-login-form">
-              <div class="ds-form-group">
-                <label style="font-weight:700;font-size:13px;display:block;margin-bottom:4px;">Admin Password</label>
-                <input type="password" id="admin-pw-input" class="ds-input" placeholder="Enter Admin Password" value="MER2026!" required />
-              </div>
-              <button type="submit" class="btn-red" style="width:100%;">Sign In to Admin Panel</button>
-              <div id="admin-login-err" style="margin-top:10px;color:#b10000;font-weight:700;text-align:center;"></div>
-            </form>
+            <div id="google-signin-btn-wrap" style="display:flex;justify-content:center;align-items:center;min-height:48px;margin:20px 0 12px;">
+              <span style="color:#666;font-size:13.5px;">Loading Google Sign-In...</span>
+            </div>
+            <div id="admin-login-err" style="margin-top:10px;color:#b10000;font-weight:700;font-size:13.5px;text-align:center;"></div>
           </div>
         </div>
       </div>
     `;
-    const form = document.getElementById('admin-login-form');
-    form.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const pw = document.getElementById('admin-pw-input').value;
-      const res = await fetch('/api/admin/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: pw })
-      });
-      const data = await res.json();
-      if (res.ok && data.ok) {
-        state.adminToken = data.token;
-        sessionStorage.setItem('mer_admin_token', data.token);
-        renderAdminView(root);
-      } else {
-        document.getElementById('admin-login-err').textContent = data.error || 'Invalid password';
+
+    const wrap = document.getElementById('google-signin-btn-wrap');
+    const errEl = document.getElementById('admin-login-err');
+
+    try {
+      const cfgRes = await fetch('/api/admin/auth-config');
+      const cfg = cfgRes.ok ? await cfgRes.json() : {};
+      const clientId = (cfg.googleClientId || '').trim();
+
+      if (!clientId) {
+        wrap.innerHTML = '';
+        errEl.textContent = 'Google Sign-In is not configured yet. Set GOOGLE_CLIENT_ID in Cloudflare Pages settings.';
+        return;
       }
-    });
+
+      const gsi = await waitForGoogleGsi();
+      if (!gsi) {
+        wrap.innerHTML = '';
+        errEl.textContent = 'Could not load Google Sign-In script. Please disable any script blocker and reload.';
+        return;
+      }
+
+      wrap.innerHTML = '';
+      gsi.initialize({
+        client_id: clientId,
+        callback: async (response) => {
+          errEl.textContent = '';
+          if (!response || !response.credential) {
+            errEl.textContent = 'Google sign-in was cancelled or returned no credential.';
+            return;
+          }
+          try {
+            const res = await fetch('/api/admin/google-login', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ credential: response.credential })
+            });
+            const data = await res.json();
+            if (res.ok && data.ok && data.token) {
+              state.adminToken = data.token;
+              state.adminUser = data.user || null;
+              state.adminAllowedEmails = data.allowedEmails || [];
+              sessionStorage.setItem('mer_admin_token', data.token);
+              if (data.user) {
+                sessionStorage.setItem('mer_admin_user', JSON.stringify(data.user));
+              }
+              renderAdminView(root);
+            } else {
+              errEl.textContent = data.error || 'Google sign-in failed.';
+            }
+          } catch {
+            errEl.textContent = 'Network error while verifying Google sign-in. Please try again.';
+          }
+        }
+      });
+
+      gsi.renderButton(wrap, {
+        theme: 'outline',
+        size: 'large',
+        text: 'signin_with',
+        shape: 'rectangular',
+        width: 320
+      });
+    } catch {
+      wrap.innerHTML = '';
+      errEl.textContent = 'Unable to initialize Google Sign-In. Please refresh the page.';
+    }
     return;
   }
 
@@ -1723,10 +1818,12 @@ async function renderAdminView(root) {
   }
 
   const newLeadsCount = state.adminLeads.filter((l) => l.status === 'New').length;
+  const userEmail = state.adminUser ? state.adminUser.email : '';
+  const userPicture = state.adminUser ? state.adminUser.picture : '';
 
   root.innerHTML = `
     <div class="admin-bar">
-      <div style="display:flex;align-items:center;gap:14px;">
+      <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
         <strong style="font-family:'Oswald',sans-serif;font-size:20px;letter-spacing:0.8px;">🛠️ MAINE EQUIPMENT RENTALS — ADMIN PORTAL</strong>
         <span style="background:rgba(255,255,255,0.15);padding:3px 10px;border-radius:99px;font-size:12.5px;">
           ${state.equipment.length} Active Units
@@ -1742,6 +1839,12 @@ async function renderAdminView(root) {
         <button type="button" class="admin-tab ${state.adminTab === 'settings' ? 'active' : ''}" data-admin-tab="settings">
           ⚙️ Price Sheet &amp; Settings
         </button>
+        ${userEmail ? `
+          <span style="display:inline-flex;align-items:center;gap:7px;background:rgba(255,255,255,0.12);padding:4px 10px;border-radius:99px;font-size:12.5px;color:#fff;">
+            ${userPicture ? `<img src="${escapeHtml(userPicture)}" alt="" referrerpolicy="no-referrer" style="width:20px;height:20px;border-radius:50%;" />` : ''}
+            ${escapeHtml(userEmail)}
+          </span>
+        ` : ''}
         <button type="button" class="admin-tab" id="admin-logout-btn" style="background:#334155;">
           Log Out
         </button>
@@ -1766,7 +1869,13 @@ async function renderAdminView(root) {
   if (logoutBtn) {
     logoutBtn.addEventListener('click', () => {
       state.adminToken = '';
+      state.adminUser = null;
+      state.adminAllowedEmails = [];
       sessionStorage.removeItem('mer_admin_token');
+      sessionStorage.removeItem('mer_admin_user');
+      if (window.google && window.google.accounts && window.google.accounts.id) {
+        window.google.accounts.id.disableAutoSelect();
+      }
       renderAdminView(root);
     });
   }
@@ -2134,8 +2243,9 @@ function renderAdminSettingsTab() {
               </div>
             </div>
             <div class="ds-form-group">
-              <label style="font-weight:700;font-size:13px;">Change Admin Password (leave blank to keep current)</label>
-              <input type="password" name="new_admin_password" class="ds-input" placeholder="New password..." />
+              <label style="font-weight:700;font-size:13px;display:block;margin-bottom:4px;">Authorized Google Admin Emails (one per line)</label>
+              <textarea name="admin_allowed_emails" class="ds-input" rows="8" style="font-family:monospace;font-size:12.5px;line-height:1.5;">${escapeHtml((state.adminAllowedEmails || []).join('\n'))}</textarea>
+              <div style="font-size:12px;color:#666;margin-top:4px;">Only these Google accounts can sign in to the MER Admin Portal. Your current email is automatically preserved so you cannot lock yourself out.</div>
             </div>
             <button type="submit" class="btn-red">Save Settings</button>
             <span id="settings-saved-msg" style="margin-left:12px;color:#166534;font-weight:700;"></span>
@@ -2165,6 +2275,9 @@ function bindAdminSettingsEvents() {
   if (form) {
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
+      const msgEl = document.getElementById('settings-saved-msg');
+      msgEl.style.color = '#166534';
+      msgEl.textContent = 'Saving...';
       const fd = new FormData(form);
       const payload = Object.fromEntries(fd.entries());
       const res = await fetch('/api/admin/settings', {
@@ -2175,9 +2288,18 @@ function bindAdminSettingsEvents() {
         },
         body: JSON.stringify(payload)
       });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
+        if (Array.isArray(data.allowedEmails)) {
+          state.adminAllowedEmails = data.allowedEmails;
+          const ta = form.querySelector('textarea[name="admin_allowed_emails"]');
+          if (ta) ta.value = data.allowedEmails.join('\n');
+        }
         await loadInitialData();
-        document.getElementById('settings-saved-msg').textContent = '✓ Settings saved!';
+        msgEl.textContent = '✓ Settings saved!';
+      } else {
+        msgEl.style.color = '#b10000';
+        msgEl.textContent = data.error || 'Failed to save settings.';
       }
     });
   }

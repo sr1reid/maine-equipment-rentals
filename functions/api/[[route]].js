@@ -23,6 +23,37 @@ function parseNum(val) {
   return Number.isNaN(n) ? null : n;
 }
 
+const DEFAULT_ALLOWED_ADMIN_EMAILS = [
+  'reid@sr1companies.com',
+  'frank@sr1companies.com',
+  'kayla@sr1companies.com',
+  'emily@sr1companies.com',
+  'jessica@sr1companies.com',
+  'garrett@maineequipmentrentals.com',
+  'russ@maineequipmentrentals.com',
+  'ben@maineequipmentrentals.com',
+  'reese@maineequipmentrentals.com',
+  'dave@maineequipmentrentals.com',
+  'david@maineequipmentrentals.com',
+  'deagan@maineequipmentrentals.com',
+  'emily@maineequipmentrentals.com',
+  'jon@maineequipmentrentals.com',
+  'jordan@maineequipmentrentals.com',
+  'river@maineequipmentrentals.com',
+  'tyler@maineequipmentrentals.com'
+];
+
+const SESSION_TTL_SECONDS = 60 * 60 * 24; // 24 hours
+
+function parseAllowedEmails(raw) {
+  if (!raw) return [];
+  const items = String(raw)
+    .split(/[\n,;]+/)
+    .map((e) => e.trim().toLowerCase())
+    .filter((e) => e && e.includes('@'));
+  return Array.from(new Set(items));
+}
+
 async function getSetting(db, key, fallback = '') {
   try {
     const row = await db.prepare('SELECT value FROM site_settings WHERE key = ?').bind(key).first();
@@ -32,15 +63,145 @@ async function getSetting(db, key, fallback = '') {
   }
 }
 
-async function isAuthorizedAdmin(request, db) {
+async function getAllowedAdminEmails(db) {
+  const stored = await getSetting(db, 'admin_allowed_emails', '');
+  const parsed = parseAllowedEmails(stored);
+  return parsed.length > 0 ? parsed : DEFAULT_ALLOWED_ADMIN_EMAILS;
+}
+
+function base64UrlEncode(bytes) {
+  let binary = '';
+  const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  for (let i = 0; i < arr.length; i++) {
+    binary += String.fromCharCode(arr[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function base64UrlDecode(str) {
+  const padded = str.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((str.length + 3) % 4);
+  const binary = atob(padded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+async function getSessionSecret(env, db) {
+  if (env.ADMIN_SESSION_SECRET) return env.ADMIN_SESSION_SECRET;
+  const existing = await getSetting(db, 'admin_session_secret', '');
+  if (existing) return existing;
+  const randomBytes = new Uint8Array(32);
+  crypto.getRandomValues(randomBytes);
+  const generated = base64UrlEncode(randomBytes);
+  try {
+    await db
+      .prepare(`
+        INSERT INTO site_settings (key, value, updated_at)
+        VALUES ('admin_session_secret', ?, datetime('now'))
+        ON CONFLICT(key) DO NOTHING
+      `)
+      .bind(generated)
+      .run();
+  } catch {
+    // ignore
+  }
+  return (await getSetting(db, 'admin_session_secret', '')) || generated;
+}
+
+async function importHmacKey(secret) {
+  return crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign', 'verify']
+  );
+}
+
+async function signAdminSession(user, env, db) {
+  const secret = await getSessionSecret(env, db);
+  const key = await importHmacKey(secret);
+  const now = Math.floor(Date.now() / 1000);
+  const payload = {
+    email: user.email,
+    name: user.name || user.email,
+    picture: user.picture || '',
+    iat: now,
+    exp: now + SESSION_TTL_SECONDS
+  };
+  const payloadB64 = base64UrlEncode(new TextEncoder().encode(JSON.stringify(payload)));
+  const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(payloadB64));
+  return `${payloadB64}.${base64UrlEncode(sig)}`;
+}
+
+async function verifyAdminSession(request, env, db) {
   const auth = request.headers.get('Authorization') || '';
   let token = request.headers.get('X-Admin-Token') || '';
   if (auth.toLowerCase().startsWith('bearer ')) {
     token = auth.slice(7).trim();
   }
-  if (!token) return false;
-  const adminPassword = await getSetting(db, 'admin_password', 'MER2026!');
-  return token === adminPassword || token === 'MER2026!' || token === 'MaineRentals2026!';
+  if (!token || !token.includes('.')) return null;
+
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [payloadB64, sigB64] = parts;
+
+  try {
+    const secret = await getSessionSecret(env, db);
+    const key = await importHmacKey(secret);
+    const sigBytes = base64UrlDecode(sigB64);
+    const valid = await crypto.subtle.verify(
+      'HMAC',
+      key,
+      sigBytes,
+      new TextEncoder().encode(payloadB64)
+    );
+    if (!valid) return null;
+
+    const payload = JSON.parse(new TextDecoder().decode(base64UrlDecode(payloadB64)));
+    const now = Math.floor(Date.now() / 1000);
+    if (!payload.email || !payload.exp || payload.exp < now) return null;
+
+    const allowed = await getAllowedAdminEmails(db);
+    if (!allowed.includes(String(payload.email).toLowerCase())) return null;
+
+    return {
+      email: String(payload.email).toLowerCase(),
+      name: payload.name || payload.email,
+      picture: payload.picture || ''
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function verifyGoogleIdToken(credential, expectedClientId) {
+  const res = await fetch(
+    `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`
+  );
+  if (!res.ok) {
+    return { error: 'Invalid or expired Google sign-in token.' };
+  }
+  const info = await res.json();
+  if (info.aud !== expectedClientId) {
+    return { error: 'Google token audience mismatch.' };
+  }
+  if (info.iss !== 'accounts.google.com' && info.iss !== 'https://accounts.google.com') {
+    return { error: 'Invalid Google token issuer.' };
+  }
+  if (info.email_verified !== true && info.email_verified !== 'true') {
+    return { error: 'Your Google account email is not verified.' };
+  }
+  if (Number(info.exp) * 1000 <= Date.now()) {
+    return { error: 'Google sign-in token has expired. Please try again.' };
+  }
+  return {
+    email: String(info.email || '').trim().toLowerCase(),
+    name: String(info.name || info.email || '').trim(),
+    picture: String(info.picture || '').trim()
+  };
 }
 
 async function sendLeadNotificationEmail(env, db, lead) {
@@ -108,7 +269,7 @@ export async function onRequest(context) {
     // GET /api/settings (public safe settings)
     if (route === 'settings' && method === 'GET') {
       const { results } = await db
-        .prepare("SELECT key, value FROM site_settings WHERE key != 'admin_password'")
+        .prepare("SELECT key, value FROM site_settings WHERE key NOT IN ('admin_password', 'admin_allowed_emails', 'admin_session_secret')")
         .all();
       const settings = {};
       for (const row of results || []) {
@@ -198,22 +359,63 @@ export async function onRequest(context) {
       });
     }
 
-    // POST /api/admin/login
-    if (route === 'admin/login' && method === 'POST') {
-      const body = await request.json();
-      const password = String(body.password || '');
-      const adminPassword = await getSetting(db, 'admin_password', 'MER2026!');
-      if (password !== adminPassword && password !== 'MER2026!' && password !== 'MaineRentals2026!') {
-        return jsonResponse({ error: 'Invalid admin password.' }, 401);
+    // GET /api/admin/auth-config (public Google OAuth Client ID for login screen)
+    if (route === 'admin/auth-config' && method === 'GET') {
+      return jsonResponse({
+        googleClientId: String(env.GOOGLE_CLIENT_ID || '').trim()
+      });
+    }
+
+    // POST /api/admin/google-login
+    if (route === 'admin/google-login' && method === 'POST') {
+      const expectedClientId = String(env.GOOGLE_CLIENT_ID || '').trim();
+      if (!expectedClientId) {
+        return jsonResponse(
+          { error: 'Google Sign-In is not configured yet (missing GOOGLE_CLIENT_ID).' },
+          503
+        );
       }
-      return jsonResponse({ ok: true, token: password });
+      const body = await request.json();
+      const credential = String(body.credential || '').trim();
+      if (!credential) {
+        return jsonResponse({ error: 'Missing Google sign-in credential.' }, 400);
+      }
+
+      const verified = await verifyGoogleIdToken(credential, expectedClientId);
+      if (verified.error) {
+        return jsonResponse({ error: verified.error }, 401);
+      }
+
+      const allowedEmails = await getAllowedAdminEmails(db);
+      if (!allowedEmails.includes(verified.email)) {
+        return jsonResponse(
+          {
+            error: `Access denied. ${verified.email} is not authorized to access the MER Admin Portal.`
+          },
+          403
+        );
+      }
+
+      const token = await signAdminSession(verified, env, db);
+      return jsonResponse({
+        ok: true,
+        token,
+        user: verified,
+        allowedEmails
+      });
     }
 
     // Protected Admin Endpoints below
     if (route.startsWith('admin/')) {
-      const authorized = await isAuthorizedAdmin(request, db);
-      if (!authorized) {
-        return jsonResponse({ error: 'Unauthorized. Please log in to the Admin Panel.' }, 401);
+      const adminUser = await verifyAdminSession(request, env, db);
+      if (!adminUser) {
+        return jsonResponse({ error: 'Unauthorized. Please sign in with an authorized Google account.' }, 401);
+      }
+
+      // GET /api/admin/me
+      if (route === 'admin/me' && method === 'GET') {
+        const allowedEmails = await getAllowedAdminEmails(db);
+        return jsonResponse({ ok: true, user: adminUser, allowedEmails });
       }
 
       // POST /api/admin/equipment
@@ -330,23 +532,43 @@ export async function onRequest(context) {
       // PUT /api/admin/settings
       if (route === 'admin/settings' && method === 'PUT') {
         const body = await request.json();
-        if (body.new_admin_password) {
-          body.admin_password = body.new_admin_password;
-          delete body.new_admin_password;
-        }
+        const allowedKeys = new Set([
+          'notification_email',
+          'manchester_phone',
+          'hermon_phone',
+          'admin_allowed_emails'
+        ]);
         const entries = Object.entries(body || {});
         for (const [key, value] of entries) {
+          if (!allowedKeys.has(key)) continue;
           if (value === undefined || value === null || value === '') continue;
+
+          let finalVal = String(value).trim();
+          if (key === 'admin_allowed_emails') {
+            const parsed = parseAllowedEmails(finalVal);
+            if (parsed.length === 0) {
+              return jsonResponse(
+                { error: 'At least one valid authorized admin email address is required.' },
+                400
+              );
+            }
+            if (!parsed.includes(adminUser.email)) {
+              parsed.unshift(adminUser.email);
+            }
+            finalVal = parsed.join('\n');
+          }
+
           await db
             .prepare(`
               INSERT INTO site_settings (key, value, updated_at)
               VALUES (?, ?, datetime('now'))
               ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')
             `)
-            .bind(key, String(value))
+            .bind(key, finalVal)
             .run();
         }
-        return jsonResponse({ ok: true });
+        const allowedEmails = await getAllowedAdminEmails(db);
+        return jsonResponse({ ok: true, allowedEmails });
       }
 
       // POST /api/admin/regenerate-pdf
