@@ -248,9 +248,11 @@ function renderView(route) {
     case 'locations':
       document.title = 'Hours & Locations | Maine Equipment Rentals';
       root.innerHTML = renderLocationsOverview();
+      bindLocationsEvents();
       break;
     case 'location-branch':
       root.innerHTML = renderBranchLocationView(route.branch);
+      bindLocationsEvents();
       break;
     case 'careers':
       document.title = 'Careers | Maine Equipment Rentals';
@@ -1132,117 +1134,412 @@ function renderReserveView() {
   `;
 }
 
-// 8. LOCATIONS OVERVIEW & BRANCH PAGES (Matches step_67_media_0.png)
+// 8. LOCATIONS OVERVIEW & BRANCH PAGES
+const MER_LOCATIONS = {
+  manchester: {
+    key: 'manchester',
+    city: 'Manchester',
+    regionLabel: 'Central Maine Headquarters',
+    street: '22 Range Way',
+    cityStateZip: 'Manchester, ME 04351',
+    fullAddress: '22 Range Way, Manchester, ME 04351',
+    settingPhoneKey: 'manchester_phone',
+    defaultPhone: '207.621.2160',
+    coordsDisplay: '44.3238° N, 69.8455° W',
+    mapEmbed: 'https://www.google.com/maps/embed?origin=mfe&pb=!1m3!2m1!1sMaine+Equipment+Rentals,+22+Range+Way,+Manchester,+ME+04351!6i15',
+    satelliteEmbed: 'https://www.google.com/maps/embed?origin=mfe&pb=!1m4!2m1!1sMaine+Equipment+Rentals,+22+Range+Way,+Manchester,+ME+04351!5e1!6i16',
+    googleMapsUrl: 'https://www.google.com/maps/search/?api=1&query=Maine+Equipment+Rentals,+22+Range+Way,+Manchester,+ME+04351',
+    googleDirectionsUrl: 'https://www.google.com/maps/dir/?api=1&destination=Maine+Equipment+Rentals,+22+Range+Way,+Manchester,+ME+04351',
+    appleMapsUrl: 'https://maps.apple.com/?daddr=22+Range+Way,+Manchester,+ME+04351&q=Maine+Equipment+Rentals',
+    highwayAccess: 'Just off US Route 202 / Western Ave — 5 minutes west of I-95 Exit 109 (Augusta).',
+    directionsLong: 'Conveniently located at 22 Range Way just off US Route 202 / Western Ave, minutes west of Augusta and Interstate 95 (Exit 109). Easy commercial yard access for trailers with staff on-site to assist with loading and tie-downs.',
+    serviceAreas: ['Augusta', 'Waterville', 'Lewiston / Auburn', 'Midcoast', 'Greater Portland', 'Central ME & NH']
+  },
+  hermon: {
+    key: 'hermon',
+    city: 'Hermon',
+    regionLabel: 'Greater Bangor & Northern Maine',
+    street: '21 Freedom Pkwy',
+    cityStateZip: 'Hermon, ME 04401',
+    fullAddress: '21 Freedom Pkwy, Hermon, ME 04401',
+    settingPhoneKey: 'hermon_phone',
+    defaultPhone: '207.605.0320',
+    coordsDisplay: '44.7950° N, 68.8457° W',
+    mapEmbed: 'https://www.google.com/maps/embed?origin=mfe&pb=!1m3!2m1!1sMaine+Equipment+Rentals,+21+Freedom+Pkwy,+Hermon,+ME+04401!6i15',
+    satelliteEmbed: 'https://www.google.com/maps/embed?origin=mfe&pb=!1m4!2m1!1sMaine+Equipment+Rentals,+21+Freedom+Pkwy,+Hermon,+ME+04401!5e1!6i16',
+    googleMapsUrl: 'https://www.google.com/maps/search/?api=1&query=Maine+Equipment+Rentals,+21+Freedom+Pkwy,+Hermon,+ME+04401',
+    googleDirectionsUrl: 'https://www.google.com/maps/dir/?api=1&destination=Maine+Equipment+Rentals,+21+Freedom+Pkwy,+Hermon,+ME+04401',
+    appleMapsUrl: 'https://maps.apple.com/?daddr=21+Freedom+Pkwy,+Hermon,+ME+04401&q=Maine+Equipment+Rentals',
+    highwayAccess: 'Inside Freedom Industrial Park off US Route 2 / Coldbrook Rd — minutes from I-95 Exit 180.',
+    directionsLong: 'Located directly in Freedom Industrial Park off US Route 2 (Coldbrook Road / I-95 Exit 180), providing rapid yard pickup and jobsite delivery across Bangor, Brewer, Orono, Ellsworth, Downeast, and Northern Maine.',
+    serviceAreas: ['Bangor', 'Brewer', 'Orono / Old Town', 'Ellsworth / MDI', 'Downeast', 'Northern Maine']
+  }
+};
+
+const MER_STORE_HOURS = [
+  { day: 'Monday', hours: '7:00 AM – 5:00 PM' },
+  { day: 'Tuesday', hours: '7:00 AM – 5:00 PM' },
+  { day: 'Wednesday', hours: '7:00 AM – 5:00 PM' },
+  { day: 'Thursday', hours: '7:00 AM – 5:00 PM' },
+  { day: 'Friday', hours: '7:00 AM – 5:00 PM' },
+  { day: 'Saturday', hours: '7:00 AM – 11:00 AM' },
+  { day: 'Sunday', hours: 'Closed' }
+];
+
+function getBranchOpenStatus() {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/New_York',
+      weekday: 'long',
+      hour: 'numeric',
+      minute: 'numeric',
+      hour12: false
+    }).formatToParts(new Date());
+    const map = {};
+    parts.forEach((p) => { map[p.type] = p.value; });
+    const day = map.weekday || 'Monday';
+    const hour = Number(map.hour || 0) % 24;
+    const minute = Number(map.minute || 0);
+    const mins = hour * 60 + minute;
+
+    if (day === 'Sunday') {
+      return { isOpen: false, label: 'Closed · Opens Mon 7:00 AM', today: day, bucket: 'sun' };
+    }
+    if (day === 'Saturday') {
+      if (mins >= 420 && mins < 660) {
+        return { isOpen: true, label: 'Open Now · Closes 11:00 AM', today: day, bucket: 'sat' };
+      }
+      if (mins < 420) {
+        return { isOpen: false, label: 'Closed · Opens Today 7:00 AM', today: day, bucket: 'sat' };
+      }
+      return { isOpen: false, label: 'Closed · Opens Mon 7:00 AM', today: day, bucket: 'sat' };
+    }
+    if (mins >= 420 && mins < 1020) {
+      return { isOpen: true, label: 'Open Now · Closes 5:00 PM', today: day, bucket: 'weekday' };
+    }
+    if (mins < 420) {
+      return { isOpen: false, label: 'Closed · Opens Today 7:00 AM', today: day, bucket: 'weekday' };
+    }
+    const nextOpen = day === 'Friday' ? 'Sat 7:00 AM' : 'Tomorrow 7:00 AM';
+    return { isOpen: false, label: `Closed · Opens ${nextOpen}`, today: day, bucket: 'weekday' };
+  } catch {
+    return { isOpen: false, label: 'Mon–Fri 7–5 · Sat 7–11', today: '', bucket: '' };
+  }
+}
+
+function getBranchPhoneInfo(loc) {
+  const display = (state.settings && state.settings[loc.settingPhoneKey]) || loc.defaultPhone;
+  const digits = String(display).replace(/\D/g, '') || loc.defaultPhone.replace(/\D/g, '');
+  return { display, tel: digits };
+}
+
+function getBranchEquipmentCount(city) {
+  const lower = city.toLowerCase();
+  return state.equipment.filter((item) => (item.location || '').toLowerCase().includes(lower)).length;
+}
+
 function renderLocationsOverview() {
+  const status = getBranchOpenStatus();
+  const manchester = MER_LOCATIONS.manchester;
+  const hermon = MER_LOCATIONS.hermon;
+  const mPhone = getBranchPhoneInfo(manchester);
+  const hPhone = getBranchPhoneInfo(hermon);
+
+  const renderCard = (loc) => {
+    const phone = getBranchPhoneInfo(loc);
+    const unitCount = getBranchEquipmentCount(loc.city);
+    return `
+      <article class="loc-branch-card" id="loc-card-${loc.key}">
+        <div class="loc-branch-head">
+          <div>
+            <h2 class="loc-branch-title">${loc.city}, ME</h2>
+            <div class="loc-branch-region">${loc.regionLabel}</div>
+          </div>
+          <span class="loc-status-badge ${status.isOpen ? 'loc-status-badge--open' : 'loc-status-badge--closed'}">
+            <span class="loc-status-dot" aria-hidden="true"></span>
+            ${escapeHtml(status.label)}
+          </span>
+        </div>
+
+        <div class="loc-map-toolbar">
+          <div class="loc-map-toggle" role="group" aria-label="${loc.city} map view mode">
+            <button type="button" class="loc-map-toggle-btn active" data-map-target="loc-map-${loc.key}" data-map-src="${loc.mapEmbed}">Map</button>
+            <button type="button" class="loc-map-toggle-btn" data-map-target="loc-map-${loc.key}" data-map-src="${loc.satelliteEmbed}">Satellite</button>
+          </div>
+          <div class="loc-map-meta">
+            <span>${loc.coordsDisplay}</span>
+            <a href="${loc.googleMapsUrl}" target="_blank" rel="noopener noreferrer" class="loc-map-external">Open in Google Maps ↗</a>
+          </div>
+        </div>
+
+        <div class="loc-map-frame-wrap">
+          <iframe
+            id="loc-map-${loc.key}"
+            class="loc-map-frame"
+            title="Maine Equipment Rentals ${loc.city} Location Map"
+            loading="lazy"
+            referrerpolicy="no-referrer-when-downgrade"
+            allowfullscreen
+            src="${loc.mapEmbed}"
+          ></iframe>
+        </div>
+
+        <div class="loc-branch-body">
+          <div class="loc-info-row">
+            <div>
+              <div class="loc-address-line">${loc.street}, ${loc.cityStateZip}</div>
+              <a href="tel:${phone.tel}" class="loc-phone-link">☎ ${escapeHtml(phone.display)}</a>
+            </div>
+            <button type="button" class="loc-copy-btn" data-copy-address="${escapeHtml(loc.fullAddress)}">
+              Copy Address
+            </button>
+          </div>
+
+          <p class="loc-access-note">${loc.highwayAccess}</p>
+
+          <div class="loc-hours-compact">
+            <div class="loc-hours-pill ${status.bucket === 'weekday' ? 'loc-hours-pill--today' : ''}">
+              <div class="loc-hours-days">Mon – Fri</div>
+              <div class="loc-hours-time">7:00 AM – 5:00 PM</div>
+            </div>
+            <div class="loc-hours-pill ${status.bucket === 'sat' ? 'loc-hours-pill--today' : ''}">
+              <div class="loc-hours-days">Saturday</div>
+              <div class="loc-hours-time">7:00 AM – 11:00 AM</div>
+            </div>
+            <div class="loc-hours-pill ${status.bucket === 'sun' ? 'loc-hours-pill--today' : ''}">
+              <div class="loc-hours-days">Sunday</div>
+              <div class="loc-hours-time">Closed</div>
+            </div>
+          </div>
+
+          <div>
+            <div class="loc-areas-label">Primary Service &amp; Delivery Area</div>
+            <div class="loc-areas-list">
+              ${loc.serviceAreas.map((area) => `<span class="loc-area-chip">${escapeHtml(area)}</span>`).join('')}
+            </div>
+          </div>
+
+          <div class="loc-actions">
+            <a href="${loc.googleDirectionsUrl}" target="_blank" rel="noopener noreferrer" class="btn-red">
+              Get Directions
+            </a>
+            <a href="${loc.appleMapsUrl}" target="_blank" rel="noopener noreferrer" class="loc-btn-outline">
+              Apple Maps
+            </a>
+            <a href="/inventory?location=${loc.city}" data-nav="/inventory?location=${loc.city}" class="btn-filter-dark">
+              ${unitCount ? `Browse ${unitCount} Units` : `Browse ${loc.city} Fleet`}
+            </a>
+            <a href="/locations/${loc.key}" data-nav="/locations/${loc.key}" class="loc-btn-outline">
+              Full Hours &amp; Info
+            </a>
+          </div>
+        </div>
+      </article>
+    `;
+  };
+
   return `
-    <div class="interior-page">
-      <h1 class="interior-h1">Locations</h1>
-      <div class="locations-grid">
-        <div class="location-card">
-          <div class="location-card-header">Location Manchester</div>
-          <iframe
-            title="Maine Equipment Rentals Manchester Map"
-            width="100%"
-            height="320"
-            style="border:0; display:block;"
-            loading="lazy"
-            src="https://www.openstreetmap.org/export/embed.html?bbox=-69.875%2C44.310%2C-69.835%2C44.335&amp;layer=mapnik&amp;marker=44.3228%2C-69.8562"
-          ></iframe>
-          <div class="location-card-body">
-            <h3 style="margin:0 0 6px;">Manchester (Central Maine Headquarters)</h3>
-            <p style="margin:0 0 10px;color:#444;">22 Range Way, Manchester, ME 04351<br/>Phone: <a href="tel:2076212160"><strong>207.621.2160</strong></a></p>
-            <p style="margin:0 0 14px;font-size:14px;color:#555;">Hours: Mon–Fri 7:00 AM – 5:00 PM | Sat 7:00 AM – 11:00 AM | Sun Closed</p>
-            <a href="/locations/manchester" data-nav="/locations/manchester" class="btn-filter-dark">View Store Hours &amp; Directions</a>
+    <div class="loc-page">
+      <section class="loc-hero">
+        <div class="loc-hero-inner">
+          <div>
+            <div class="loc-hero-eyebrow">Manchester &amp; Hermon, Maine</div>
+            <h1 class="loc-hero-title">Locations, Directions &amp; Store Hours</h1>
+            <p class="loc-hero-sub">
+              Two full-service heavy equipment rental yards right off I-95, with fast jobsite delivery across Maine and New Hampshire.
+            </p>
+          </div>
+          <div class="loc-hero-actions">
+            <a href="tel:${mPhone.tel}" class="loc-hero-btn">Manchester: ${escapeHtml(mPhone.display)}</a>
+            <a href="tel:${hPhone.tel}" class="loc-hero-btn">Hermon: ${escapeHtml(hPhone.display)}</a>
+            <a href="/reserve" data-nav="/reserve" class="loc-hero-btn loc-hero-btn--primary">Reserve / Delivery Quote</a>
           </div>
         </div>
+      </section>
 
-        <div class="location-card">
-          <div class="location-card-header">Location Hermon</div>
-          <iframe
-            title="Maine Equipment Rentals Hermon Map"
-            width="100%"
-            height="320"
-            style="border:0; display:block;"
-            loading="lazy"
-            src="https://www.openstreetmap.org/export/embed.html?bbox=-68.905%2C44.790%2C-68.865%2C44.815&amp;layer=mapnik&amp;marker=44.8025%2C-68.8845"
-          ></iframe>
-          <div class="location-card-body">
-            <h3 style="margin:0 0 6px;">Hermon (Greater Bangor / Northern Maine)</h3>
-            <p style="margin:0 0 10px;color:#444;">21 Freedom Pkwy, Hermon, ME 04401<br/>Phone: <a href="tel:2076050320"><strong>207.605.0320</strong></a></p>
-            <p style="margin:0 0 14px;font-size:14px;color:#555;">Hours: Mon–Fri 7:00 AM – 5:00 PM | Sat 7:00 AM – 11:00 AM | Sun Closed</p>
-            <a href="/locations/hermon" data-nav="/locations/hermon" class="btn-filter-dark">View Store Hours &amp; Directions</a>
-          </div>
+      <div class="loc-grid">
+        ${renderCard(manchester)}
+        ${renderCard(hermon)}
+      </div>
+
+      <section class="loc-coverage-strip">
+        <div class="loc-coverage-item">
+          <h3>75–100 Mile Statewide Delivery</h3>
+          <p>
+            Need equipment dropped directly at your jobsite? Our dedicated delivery fleet hauls excavators, skid steers, lifts, and attachments from both Manchester and Hermon across Central Maine, Greater Bangor, Midcoast, Downeast, and into New Hampshire.
+          </p>
         </div>
-      </div>
-
-      <div style="text-align: center;">
-        <a href="/contact" data-nav="/contact" class="ds-submit-btn" style="display:inline-block;">CONTACT US</a>
-      </div>
+        <div class="loc-coverage-item">
+          <h3>Fast Yard Pickup &amp; Loading</h3>
+          <p>
+            Both yards feature wide commercial access off Route 202 and I-95 Exit 180. Pull right in and our crew will walk you through machine controls and help load and secure your rental.
+          </p>
+        </div>
+        <div class="loc-coverage-cta">
+          <a href="/reserve" data-nav="/reserve" class="btn-red" style="text-align:center;">Request Delivery Quote</a>
+          <a href="/contact" data-nav="/contact" class="btn-filter-dark" style="text-align:center;">Contact Our Team</a>
+        </div>
+      </section>
     </div>
   `;
 }
 
 function renderBranchLocationView(branch) {
-  const isHermon = branch === 'hermon';
-  const name = isHermon ? 'Hermon' : 'Manchester';
-  const address = isHermon ? '21 Freedom Pkwy, Hermon, ME 04401' : '22 Range Way, Manchester, ME 04351';
-  const phone = isHermon ? '(207) 605-0320' : '(207) 621-2160';
-  const tel = isHermon ? '2076050320' : '2076212160';
-  const directions = isHermon
-    ? 'Located directly in Freedom Industrial Park off US Route 2 (Coldbrook Road / I-95 Exit 180), providing rapid delivery and pickup access to Bangor, Brewer, Orono, Downeast, and Northern Maine.'
-    : 'Conveniently located at 22 Range Way just off US Route 202 / Western Ave, minutes west of Augusta and Interstate 95 (Exit 109), serving the Kennebec Valley, Lewiston/Auburn, Midcoast, and Central Maine.';
-  const mapUrl = isHermon
-    ? 'https://www.openstreetmap.org/export/embed.html?bbox=-68.905%2C44.790%2C-68.865%2C44.815&layer=mapnik&marker=44.8025%2C-68.8845'
-    : 'https://www.openstreetmap.org/export/embed.html?bbox=-69.875%2C44.310%2C-69.835%2C44.335&layer=mapnik&marker=44.3228%2C-69.8562';
+  const loc = branch === 'hermon' ? MER_LOCATIONS.hermon : MER_LOCATIONS.manchester;
+  const otherLoc = branch === 'hermon' ? MER_LOCATIONS.manchester : MER_LOCATIONS.hermon;
+  const phone = getBranchPhoneInfo(loc);
+  const status = getBranchOpenStatus();
+  const unitCount = getBranchEquipmentCount(loc.city);
 
-  document.title = `Hours & Location | Maine Equipment Rentals | ${name}, ME`;
+  document.title = `Hours & Location | Maine Equipment Rentals | ${loc.city}, ME`;
 
   return `
-    <div class="interior-page">
-      <h1 class="interior-h1">Hours of Operation &amp; Store Location - ${name}</h1>
-      <div class="locations-grid">
-        <div class="location-card">
-          <div class="location-card-header">Store Details &amp; Hours</div>
-          <div class="location-card-body">
-            <h2 style="margin-top:0;">Maine Equipment Rentals — ${name}</h2>
-            <p class="interior-p">
-              <strong>Address:</strong> ${address}<br />
-              <strong>Phone:</strong> <a href="tel:${tel}"><strong>${phone}</strong></a>
-            </p>
-            <p class="interior-p">${directions}</p>
-            <h3>Store Hours</h3>
-            <table class="detail-spec-table">
-              <tbody>
-                <tr><th>Monday</th><td>7:00 AM - 5:00 PM</td></tr>
-                <tr><th>Tuesday</th><td>7:00 AM - 5:00 PM</td></tr>
-                <tr><th>Wednesday</th><td>7:00 AM - 5:00 PM</td></tr>
-                <tr><th>Thursday</th><td>7:00 AM - 5:00 PM</td></tr>
-                <tr><th>Friday</th><td>7:00 AM - 5:00 PM</td></tr>
-                <tr><th>Saturday</th><td>7:00 AM - 11:00 AM</td></tr>
-                <tr><th>Sunday</th><td>Closed</td></tr>
-              </tbody>
-            </table>
-            <div style="margin-top: 20px; display:flex; gap:12px; flex-wrap:wrap;">
-              <a href="/inventory?location=${name}" data-nav="/inventory?location=${name}" class="btn-red">Browse ${name} Inventory</a>
-              <a href="/contact" data-nav="/contact" class="btn-filter-dark">Contact ${name} Branch</a>
+    <div class="loc-page" style="padding-top:28px;">
+      <div class="loc-breadcrumb">
+        <div>
+          <a href="/locations" data-nav="/locations">← All Locations</a>
+          <span style="margin:0 8px;color:#999;">/</span>
+          <strong>${loc.city}, ME</strong>
+        </div>
+        <a href="/locations/${otherLoc.key}" data-nav="/locations/${otherLoc.key}">
+          Switch to ${otherLoc.city} Branch →
+        </a>
+      </div>
+
+      <div class="loc-grid">
+        <div class="loc-branch-card">
+          <div class="loc-branch-head">
+            <div>
+              <h1 class="loc-branch-title" style="font-size:28px;">Maine Equipment Rentals — ${loc.city}</h1>
+              <div class="loc-branch-region">${loc.regionLabel}</div>
+            </div>
+            <span class="loc-status-badge ${status.isOpen ? 'loc-status-badge--open' : 'loc-status-badge--closed'}">
+              <span class="loc-status-dot" aria-hidden="true"></span>
+              ${escapeHtml(status.label)}
+            </span>
+          </div>
+
+          <div class="loc-branch-body">
+            <div class="loc-info-row">
+              <div>
+                <div class="loc-address-line">${loc.street}, ${loc.cityStateZip}</div>
+                <a href="tel:${phone.tel}" class="loc-phone-link">☎ ${escapeHtml(phone.display)}</a>
+              </div>
+              <button type="button" class="loc-copy-btn" data-copy-address="${escapeHtml(loc.fullAddress)}">
+                Copy Address
+              </button>
+            </div>
+
+            <p class="loc-access-note">${loc.directionsLong}</p>
+
+            <div>
+              <h2 style="font-family:'Oswald',var(--font-heading);font-size:20px;margin:0 0 10px;color:#111;">Store Hours (Eastern Time)</h2>
+              <table class="detail-spec-table">
+                <tbody>
+                  ${MER_STORE_HOURS.map((row) => `
+                    <tr class="${status.today === row.day ? 'loc-today-row' : ''}">
+                      <th>${row.day}${status.today === row.day ? ' (Today)' : ''}</th>
+                      <td>${row.hours}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+
+            <div>
+              <div class="loc-areas-label">Areas Served From ${loc.city}</div>
+              <div class="loc-areas-list">
+                ${loc.serviceAreas.map((area) => `<span class="loc-area-chip">${escapeHtml(area)}</span>`).join('')}
+              </div>
+            </div>
+
+            <div class="loc-actions">
+              <a href="${loc.googleDirectionsUrl}" target="_blank" rel="noopener noreferrer" class="btn-red">
+                Get Google Directions
+              </a>
+              <a href="${loc.appleMapsUrl}" target="_blank" rel="noopener noreferrer" class="loc-btn-outline">
+                Apple Maps
+              </a>
+              <a href="/inventory?location=${loc.city}" data-nav="/inventory?location=${loc.city}" class="btn-filter-dark">
+                ${unitCount ? `Browse ${unitCount} ${loc.city} Units` : `Browse ${loc.city} Inventory`}
+              </a>
+              <a href="/reserve" data-nav="/reserve" class="loc-btn-outline">
+                Reserve / Delivery Quote
+              </a>
             </div>
           </div>
         </div>
 
-        <div class="location-card">
-          <div class="location-card-header">Store Map — ${name}, ME</div>
-          <iframe
-            title="Map of ${name} Branch"
-            width="100%"
-            height="460"
-            style="border:0; display:block;"
-            loading="lazy"
-            src="${mapUrl}"
-          ></iframe>
+        <div class="loc-branch-card">
+          <div class="loc-branch-head">
+            <div>
+              <h2 class="loc-branch-title">Yard Map &amp; Satellite View</h2>
+              <div class="loc-branch-region">${loc.fullAddress}</div>
+            </div>
+            <a href="${loc.googleMapsUrl}" target="_blank" rel="noopener noreferrer" class="loc-hero-btn" style="padding:7px 12px;font-size:12.5px;">
+              Open Full Map ↗
+            </a>
+          </div>
+
+          <div class="loc-map-toolbar">
+            <div class="loc-map-toggle" role="group" aria-label="${loc.city} map view mode">
+              <button type="button" class="loc-map-toggle-btn active" data-map-target="loc-map-branch-${loc.key}" data-map-src="${loc.mapEmbed}">Map</button>
+              <button type="button" class="loc-map-toggle-btn" data-map-target="loc-map-branch-${loc.key}" data-map-src="${loc.satelliteEmbed}">Satellite</button>
+            </div>
+            <div class="loc-map-meta">
+              <span>GPS: ${loc.coordsDisplay}</span>
+            </div>
+          </div>
+
+          <div class="loc-map-frame-wrap loc-map-frame-wrap--tall" style="flex:1;">
+            <iframe
+              id="loc-map-branch-${loc.key}"
+              class="loc-map-frame"
+              title="Map of Maine Equipment Rentals ${loc.city} Branch"
+              loading="lazy"
+              referrerpolicy="no-referrer-when-downgrade"
+              allowfullscreen
+              src="${loc.mapEmbed}"
+            ></iframe>
+          </div>
         </div>
       </div>
     </div>
   `;
+}
+
+function bindLocationsEvents() {
+  document.querySelectorAll('[data-map-target]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const targetId = btn.getAttribute('data-map-target');
+      const nextSrc = btn.getAttribute('data-map-src');
+      const iframe = document.getElementById(targetId);
+      if (iframe && nextSrc && iframe.getAttribute('src') !== nextSrc) {
+        iframe.setAttribute('src', nextSrc);
+      }
+      const group = btn.parentElement;
+      if (group) {
+        group.querySelectorAll('.loc-map-toggle-btn').forEach((b) => b.classList.remove('active'));
+      }
+      btn.classList.add('active');
+    });
+  });
+
+  document.querySelectorAll('[data-copy-address]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const addr = btn.getAttribute('data-copy-address') || '';
+      const orig = btn.textContent;
+      try {
+        await navigator.clipboard.writeText(addr);
+        btn.textContent = '✓ Copied';
+      } catch {
+        btn.textContent = addr;
+      }
+      setTimeout(() => {
+        btn.textContent = orig;
+      }, 2000);
+    });
+  });
 }
 
 // 9. CAREERS VIEW (Matches step_59_media_0.png)
