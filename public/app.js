@@ -74,10 +74,23 @@ const state = {
     moreExpanded: false
   },
   adminUser: null,
+  adminSessionChecked: false,
   adminAllowedEmails: [],
   adminTab: 'inventory',
   adminLeads: [],
-  adminSearch: ''
+  adminLeadsLoaded: false,
+  adminSearch: '',
+  adminCategory: '',
+  adminBranch: '',
+  adminStatus: '',
+  adminSort: 'featured',
+  adminPage: 1,
+  adminPerPage: 25,
+  adminSelectedIds: [],
+  adminLeadSearch: '',
+  adminLeadStatus: '',
+  adminLeadType: '',
+  adminLeadBranch: ''
 };
 
 // Format currency helper
@@ -2046,20 +2059,164 @@ function waitForGoogleGsi(timeoutMs = 6000) {
   });
 }
 
-async function renderAdminView(root) {
-  // Always verify session via HttpOnly cookie on /api/admin/me
+let adminToastTimer = null;
+function showAdminToast(message, isError = false) {
+  let toast = document.getElementById('admin-toast-el');
+  if (!toast) {
+    toast = document.createElement('div');
+    toast.id = 'admin-toast-el';
+    toast.className = 'admin-toast';
+    toast.setAttribute('role', 'status');
+    toast.setAttribute('aria-live', 'polite');
+    document.body.appendChild(toast);
+  }
+  toast.textContent = message;
+  toast.classList.toggle('admin-toast--error', Boolean(isError));
+  toast.classList.add('show');
+  if (adminToastTimer) clearTimeout(adminToastTimer);
+  adminToastTimer = setTimeout(() => {
+    toast.classList.remove('show');
+  }, 3000);
+}
+
+function normalizeUnitStatus(st) {
+  if (!st) return 'Available';
+  if (st === 'Out on Rent') return 'On Rent';
+  return st;
+}
+
+function statusClassSuffix(st) {
+  return normalizeUnitStatus(st).replace(/\s+/g, '');
+}
+
+function getFilteredAdminEquipment() {
+  const q = (state.adminSearch || '').trim().toLowerCase();
+  const cat = (state.adminCategory || '').trim().toLowerCase();
+  const branch = (state.adminBranch || '').trim().toLowerCase();
+  const status = (state.adminStatus || '').trim().toLowerCase();
+
+  let list = state.equipment.filter((u) => {
+    if (q) {
+      const hay = [u.title, u.make, u.model, u.category, u.stock_number, u.location, u.summary_specs]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    if (cat && (u.category || '').trim().toLowerCase() !== cat) return false;
+    if (branch && !(u.location || '').toLowerCase().includes(branch)) return false;
+    if (status && normalizeUnitStatus(u.status).toLowerCase() !== status) return false;
+    return true;
+  });
+
+  if (state.adminSort === 'title-asc') {
+    list = [...list].sort((a, b) => (a.title || '').localeCompare(b.title || ''));
+  } else if (state.adminSort === 'price-asc') {
+    list = [...list].sort((a, b) => (a.daily_rate ?? 999999) - (b.daily_rate ?? 999999));
+  } else if (state.adminSort === 'price-desc') {
+    list = [...list].sort((a, b) => (b.daily_rate ?? 0) - (a.daily_rate ?? 0));
+  } else if (state.adminSort === 'stock') {
+    list = [...list].sort((a, b) => String(a.stock_number || '').localeCompare(String(b.stock_number || '')));
+  } else if (state.adminSort === 'category') {
+    list = [...list].sort((a, b) => (a.category || '').localeCompare(b.category || '') || (a.title || '').localeCompare(b.title || ''));
+  }
+
+  return list;
+}
+
+function getFilteredAdminLeads() {
+  const q = (state.adminLeadSearch || '').trim().toLowerCase();
+  const status = (state.adminLeadStatus || '').trim().toLowerCase();
+  const type = (state.adminLeadType || '').trim().toLowerCase();
+  const branch = (state.adminLeadBranch || '').trim().toLowerCase();
+
+  return state.adminLeads.filter((l) => {
+    if (q) {
+      const hay = [
+        l.first_name, l.last_name, l.email, l.phone,
+        l.equipment_title, l.comments, l.location_preference, l.lead_type
+      ].filter(Boolean).join(' ').toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    if (status && (l.status || '').toLowerCase() !== status) return false;
+    if (type && (l.lead_type || '').toLowerCase() !== type) return false;
+    if (branch && !(l.location_preference || '').toLowerCase().includes(branch)) return false;
+    return true;
+  });
+}
+
+function exportEquipmentCsv(items) {
+  const headers = [
+    'id', 'stock_number', 'title', 'make', 'model', 'year', 'category',
+    'location', 'status', 'daily_rate', 'weekend_rate', 'weekly_rate',
+    'monthly_rate', 'fuel_type', 'horsepower', 'weight', 'summary_specs'
+  ];
+  const csvRows = [headers.join(',')];
+  for (const u of items) {
+    csvRows.push(headers.map((h) => `"${String(u[h] ?? '').replace(/"/g, '""')}"`).join(','));
+  }
+  const blob = new Blob([csvRows.join('\n')], { type: 'text/csv;charset=utf-8' });
+  const blobUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = blobUrl;
+  a.download = 'maine-equipment-rentals-inventory.csv';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+}
+
+function exportLeadsCsv(leads) {
+  const headers = [
+    'id', 'created_at', 'lead_type', 'status', 'first_name', 'last_name',
+    'email', 'phone', 'location_preference', 'equipment_title',
+    'start_date', 'end_date', 'delivery_option', 'comments'
+  ];
+  const csvRows = [headers.join(',')];
+  for (const l of leads) {
+    csvRows.push(headers.map((h) => `"${String(l[h] ?? '').replace(/"/g, '""')}"`).join(','));
+  }
+  const blob = new Blob([csvRows.join('\n')], { type: 'text/csv;charset=utf-8' });
+  const blobUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = blobUrl;
+  a.download = 'maine-equipment-rentals-leads.csv';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+}
+
+async function refreshAdminLeads() {
   try {
-    const meRes = await adminFetch('/api/admin/me');
-    if (meRes.ok) {
-      const meData = await meRes.json();
-      state.adminUser = meData.user || null;
-      state.adminAllowedEmails = meData.allowedEmails || [];
-    } else {
-      state.adminUser = null;
-      state.adminAllowedEmails = [];
+    const res = await adminFetch('/api/admin/leads');
+    if (res.ok) {
+      const d = await res.json();
+      state.adminLeads = d.leads || [];
+      state.adminLeadsLoaded = true;
     }
   } catch {
-    state.adminUser = null;
+    // ignore transient error
+  }
+}
+
+async function renderAdminView(root, { forceVerify = false, refreshLeads = false } = {}) {
+  // Verify HttpOnly session once per admin session (or when forced)
+  if (!state.adminSessionChecked || forceVerify) {
+    try {
+      const meRes = await adminFetch('/api/admin/me');
+      if (meRes.ok) {
+        const meData = await meRes.json();
+        state.adminUser = meData.user || null;
+        state.adminAllowedEmails = meData.allowedEmails || [];
+      } else {
+        state.adminUser = null;
+        state.adminAllowedEmails = [];
+      }
+    } catch {
+      state.adminUser = null;
+    }
+    state.adminSessionChecked = true;
   }
 
   if (!state.adminUser) {
@@ -2120,7 +2277,9 @@ async function renderAdminView(root) {
             if (res.ok && data.ok && data.user) {
               state.adminUser = data.user;
               state.adminAllowedEmails = data.allowedEmails || [];
-              renderAdminView(root);
+              state.adminSessionChecked = true;
+              state.adminLeadsLoaded = false;
+              renderAdminView(root, { refreshLeads: true });
             } else {
               errEl.textContent = data.error || 'Google sign-in failed.';
             }
@@ -2144,62 +2303,162 @@ async function renderAdminView(root) {
     return;
   }
 
-  // Fetch leads if in leads tab
-  if (state.adminTab === 'leads') {
-    const res = await adminFetch('/api/admin/leads');
-    if (res.ok) {
-      const d = await res.json();
-      state.adminLeads = d.leads || [];
-    }
+  // Load leads once on initial entry so KPI badges are accurate immediately
+  if (!state.adminLeadsLoaded || refreshLeads) {
+    await refreshAdminLeads();
   }
 
+  renderAdminShell(root);
+}
+
+function renderAdminShell(root) {
+  const totalUnits = state.equipment.length;
+  const availableCount = state.equipment.filter((u) => normalizeUnitStatus(u.status) === 'Available').length;
+  const onRentCount = state.equipment.filter((u) => normalizeUnitStatus(u.status) === 'On Rent').length;
+  const maintCount = state.equipment.filter((u) => normalizeUnitStatus(u.status) === 'Maintenance').length;
+  const manchesterCount = state.equipment.filter((u) => (u.location || '').toLowerCase().includes('manchester')).length;
+  const hermonCount = state.equipment.filter((u) => (u.location || '').toLowerCase().includes('hermon')).length;
   const newLeadsCount = state.adminLeads.filter((l) => l.status === 'New').length;
+  const totalLeadsCount = state.adminLeads.length;
+
   const userEmail = state.adminUser ? state.adminUser.email : '';
+  const userName = state.adminUser ? state.adminUser.name : '';
   const userPicture = state.adminUser ? sanitizeUrl(state.adminUser.picture, '') : '';
 
   root.innerHTML = `
-    <div class="admin-bar">
-      <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
-        <strong style="font-family:'Oswald',sans-serif;font-size:20px;letter-spacing:0.8px;">🛠️ MAINE EQUIPMENT RENTALS — ADMIN PORTAL</strong>
-        <span style="background:rgba(255,255,255,0.15);padding:3px 10px;border-radius:99px;font-size:12.5px;">
-          ${state.equipment.length} Active Units
-        </span>
+    <div class="admin-shell">
+      <div class="admin-bar">
+        <div class="admin-bar-inner">
+          <div class="admin-brand">
+            <div>
+              <h1 class="admin-brand-title">MAINE EQUIPMENT RENTALS — ADMIN PORTAL</h1>
+              <div class="admin-brand-sub">Fleet Inventory, Pricing, Customer Inquiries &amp; Team Access</div>
+            </div>
+          </div>
+          <div class="admin-bar-right">
+            <a href="/" data-nav="/" class="admin-bar-btn">View Live Site ↗</a>
+            ${userEmail ? `
+              <span class="admin-user-pill" title="${escapeHtml(userEmail)}">
+                ${userPicture ? `<img src="${escapeHtml(userPicture)}" alt="" referrerpolicy="no-referrer" class="admin-user-avatar" />` : ''}
+                <span>${escapeHtml(userName && userName !== userEmail ? `${userName} (${userEmail})` : userEmail)}</span>
+              </span>
+            ` : ''}
+            <button type="button" class="admin-bar-btn" id="admin-logout-btn">Log Out</button>
+          </div>
+        </div>
       </div>
-      <div class="admin-tabs">
-        <button type="button" class="admin-tab ${state.adminTab === 'inventory' ? 'active' : ''}" data-admin-tab="inventory">
-          🚜 Equipment &amp; Rates (${state.equipment.length})
-        </button>
-        <button type="button" class="admin-tab ${state.adminTab === 'leads' ? 'active' : ''}" data-admin-tab="leads">
-          📥 Leads &amp; Applications ${newLeadsCount ? `(${newLeadsCount} New)` : ''}
-        </button>
-        <button type="button" class="admin-tab ${state.adminTab === 'settings' ? 'active' : ''}" data-admin-tab="settings">
-          ⚙️ Price Sheet &amp; Settings
-        </button>
-        ${userEmail ? `
-          <span style="display:inline-flex;align-items:center;gap:7px;background:rgba(255,255,255,0.12);padding:4px 10px;border-radius:99px;font-size:12.5px;color:#fff;">
-            ${userPicture ? `<img src="${escapeHtml(userPicture)}" alt="" referrerpolicy="no-referrer" style="width:20px;height:20px;border-radius:50%;" />` : ''}
-            ${escapeHtml(userEmail)}
-          </span>
-        ` : ''}
-        <button type="button" class="admin-tab" id="admin-logout-btn" style="background:#334155;">
-          Log Out
-        </button>
-      </div>
-    </div>
 
-    <div class="page-container" id="admin-tab-content">
-      ${state.adminTab === 'inventory' ? renderAdminInventoryTab() : ''}
-      ${state.adminTab === 'leads' ? renderAdminLeadsTab() : ''}
-      ${state.adminTab === 'settings' ? renderAdminSettingsTab() : ''}
+      <div class="admin-container">
+        <div class="admin-kpi-grid">
+          <div class="admin-kpi-card admin-kpi-card--clickable" data-kpi-action="inventory-all">
+            <span class="admin-kpi-label">Total Fleet</span>
+            <span class="admin-kpi-value">${totalUnits}</span>
+            <div class="admin-kpi-meta">
+              <span>Manchester: <strong>${manchesterCount}</strong></span>
+              <span>·</span>
+              <span>Hermon: <strong>${hermonCount}</strong></span>
+            </div>
+          </div>
+
+          <div class="admin-kpi-card admin-kpi-card--clickable" data-kpi-action="inventory-status">
+            <span class="admin-kpi-label">Fleet Availability</span>
+            <span class="admin-kpi-value">${availableCount} <span style="font-size:15px;font-weight:400;color:#166534;">Available</span></span>
+            <div class="admin-kpi-meta">
+              <span>On Rent: <strong>${onRentCount}</strong></span>
+              <span>·</span>
+              <span>Maintenance: <strong>${maintCount}</strong></span>
+            </div>
+          </div>
+
+          <div class="admin-kpi-card admin-kpi-card--clickable" data-kpi-action="leads-new">
+            <span class="admin-kpi-label">Customer Leads</span>
+            <span class="admin-kpi-value ${newLeadsCount > 0 ? 'admin-kpi-value--alert' : ''}">${newLeadsCount} <span style="font-size:15px;font-weight:400;color:#64748b;">New</span></span>
+            <div class="admin-kpi-meta">
+              <span>${totalLeadsCount} total submissions</span>
+            </div>
+          </div>
+
+          <div class="admin-kpi-card admin-kpi-card--clickable" data-kpi-action="settings">
+            <span class="admin-kpi-label">Authorized Team</span>
+            <span class="admin-kpi-value">${state.adminAllowedEmails.length}</span>
+            <div class="admin-kpi-meta">
+              <span>Google Sign-In accounts</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="admin-tabs-wrap">
+          <div class="admin-tabs" role="tablist">
+            <button type="button" role="tab" class="admin-tab ${state.adminTab === 'inventory' ? 'active' : ''}" data-admin-tab="inventory">
+              Equipment &amp; Rates
+              <span class="admin-tab-count">${totalUnits}</span>
+            </button>
+            <button type="button" role="tab" class="admin-tab ${state.adminTab === 'leads' ? 'active' : ''}" data-admin-tab="leads">
+              Leads &amp; Inquiries
+              <span class="admin-tab-count ${newLeadsCount ? 'admin-tab-count--alert' : ''}">${newLeadsCount ? `${newLeadsCount} New` : totalLeadsCount}</span>
+            </button>
+            <button type="button" role="tab" class="admin-tab ${state.adminTab === 'settings' ? 'active' : ''}" data-admin-tab="settings">
+              Team &amp; Settings
+            </button>
+          </div>
+          <div class="admin-btn-group" style="padding-bottom:8px;">
+            <button type="button" class="admin-btn admin-btn--sm" id="admin-refresh-btn">↻ Refresh Data</button>
+            <button type="button" class="admin-btn admin-btn--primary admin-btn--sm" id="admin-quick-add-btn">+ Add Equipment</button>
+          </div>
+        </div>
+
+        <div id="admin-tab-content">
+          ${state.adminTab === 'inventory' ? renderAdminInventoryTab() : ''}
+          ${state.adminTab === 'leads' ? renderAdminLeadsTab() : ''}
+          ${state.adminTab === 'settings' ? renderAdminSettingsTab() : ''}
+        </div>
+      </div>
     </div>
   `;
 
   document.querySelectorAll('[data-admin-tab]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.adminTab = btn.getAttribute('data-admin-tab');
-      renderAdminView(root);
+      renderAdminShell(root);
     });
   });
+
+  document.querySelectorAll('[data-kpi-action]').forEach((card) => {
+    card.addEventListener('click', () => {
+      const action = card.getAttribute('data-kpi-action');
+      if (action === 'inventory-all') {
+        state.adminTab = 'inventory';
+        state.adminStatus = '';
+        state.adminPage = 1;
+      } else if (action === 'inventory-status') {
+        state.adminTab = 'inventory';
+        state.adminStatus = onRentCount > 0 ? 'On Rent' : 'Available';
+        state.adminPage = 1;
+      } else if (action === 'leads-new') {
+        state.adminTab = 'leads';
+        state.adminLeadStatus = newLeadsCount > 0 ? 'New' : '';
+      } else if (action === 'settings') {
+        state.adminTab = 'settings';
+      }
+      renderAdminShell(root);
+    });
+  });
+
+  const quickAddBtn = document.getElementById('admin-quick-add-btn');
+  if (quickAddBtn) {
+    quickAddBtn.addEventListener('click', () => openAdminEquipmentModal(null, root));
+  }
+
+  const refreshBtn = document.getElementById('admin-refresh-btn');
+  if (refreshBtn) {
+    refreshBtn.addEventListener('click', async () => {
+      refreshBtn.disabled = true;
+      refreshBtn.textContent = 'Refreshing...';
+      await Promise.all([loadInitialData(), refreshAdminLeads()]);
+      renderAdminShell(root);
+      showAdminToast('Data refreshed from database.');
+    });
+  }
 
   const logoutBtn = document.getElementById('admin-logout-btn');
   if (logoutBtn) {
@@ -2210,8 +2469,11 @@ async function renderAdminView(root) {
         // ignore network error
       }
       state.adminUser = null;
+      state.adminSessionChecked = true;
       state.adminAllowedEmails = [];
       state.adminLeads = [];
+      state.adminLeadsLoaded = false;
+      state.adminSelectedIds = [];
       if (window.google && window.google.accounts && window.google.accounts.id) {
         window.google.accounts.id.disableAutoSelect();
       }
@@ -2225,84 +2487,393 @@ async function renderAdminView(root) {
 }
 
 function renderAdminInventoryTab() {
-  const q = (state.adminSearch || '').toLowerCase();
-  const list = state.equipment.filter((u) =>
-    !q || [u.title, u.make, u.model, u.category, u.stock_number, u.location].filter(Boolean).some((v) => String(v).toLowerCase().includes(q))
-  );
+  const allCategories = [...new Set([
+    ...HOMEPAGE_CATEGORIES.map((c) => c.label),
+    ...state.equipment.map((e) => e.category).filter(Boolean)
+  ])].sort();
+
+  const filtered = getFilteredAdminEquipment();
+  const totalFiltered = filtered.length;
+  const perPage = state.adminPerPage === 'all' ? Math.max(1, totalFiltered) : Number(state.adminPerPage || 25);
+  const totalPages = Math.max(1, Math.ceil(totalFiltered / perPage));
+  if (state.adminPage > totalPages) state.adminPage = totalPages;
+  const startIdx = (state.adminPage - 1) * perPage;
+  const pageItems = filtered.slice(startIdx, startIdx + perPage);
+
+  const selectedSet = new Set(state.adminSelectedIds.map(String));
+  const allPageSelected = pageItems.length > 0 && pageItems.every((u) => selectedSet.has(String(u.id)));
+  const hasFilters = Boolean(state.adminSearch || state.adminCategory || state.adminBranch || state.adminStatus);
 
   return `
-    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:14px;margin-bottom:18px;">
-      <div style="display:flex;gap:10px;align-items:center;flex:1;max-width:480px;">
-        <input type="search" id="admin-eq-search" class="ds-input" style="padding:9px 14px;" placeholder="Search equipment by model, category, or stock #..." value="${escapeHtml(state.adminSearch)}" />
+    <div class="admin-panel">
+      <div class="admin-toolbar">
+        <div class="admin-toolbar-row">
+          <div class="admin-filter-group">
+            <input
+              type="search"
+              id="admin-eq-search"
+              class="admin-search-input"
+              placeholder="Search title, make, model, category, or stock #..."
+              value="${escapeHtml(state.adminSearch)}"
+            />
+            <select id="admin-eq-cat" class="admin-select" aria-label="Filter by category">
+              <option value="">All Categories</option>
+              ${allCategories.map((c) => `<option value="${escapeHtml(c)}" ${state.adminCategory === c ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}
+            </select>
+            <select id="admin-eq-branch" class="admin-select" aria-label="Filter by branch">
+              <option value="">All Branches</option>
+              <option value="Manchester" ${state.adminBranch === 'Manchester' ? 'selected' : ''}>Manchester</option>
+              <option value="Hermon" ${state.adminBranch === 'Hermon' ? 'selected' : ''}>Hermon</option>
+            </select>
+            <select id="admin-eq-status" class="admin-select" aria-label="Filter by status">
+              <option value="">All Statuses</option>
+              <option value="Available" ${state.adminStatus === 'Available' ? 'selected' : ''}>Available</option>
+              <option value="On Rent" ${state.adminStatus === 'On Rent' ? 'selected' : ''}>On Rent</option>
+              <option value="Maintenance" ${state.adminStatus === 'Maintenance' ? 'selected' : ''}>Maintenance</option>
+              <option value="Unavailable" ${state.adminStatus === 'Unavailable' ? 'selected' : ''}>Unavailable</option>
+            </select>
+            <select id="admin-eq-sort" class="admin-select" aria-label="Sort inventory">
+              <option value="featured" ${state.adminSort === 'featured' ? 'selected' : ''}>Sort: Featured</option>
+              <option value="title-asc" ${state.adminSort === 'title-asc' ? 'selected' : ''}>Title A–Z</option>
+              <option value="category" ${state.adminSort === 'category' ? 'selected' : ''}>Category</option>
+              <option value="price-asc" ${state.adminSort === 'price-asc' ? 'selected' : ''}>Daily Rate: Low → High</option>
+              <option value="price-desc" ${state.adminSort === 'price-desc' ? 'selected' : ''}>Daily Rate: High → Low</option>
+              <option value="stock" ${state.adminSort === 'stock' ? 'selected' : ''}>Stock #</option>
+            </select>
+            ${hasFilters ? `<button type="button" class="admin-btn admin-btn--sm" id="admin-clear-filters-btn">Clear</button>` : ''}
+          </div>
+          <div class="admin-btn-group">
+            <button type="button" class="admin-btn" id="admin-export-csv-btn">Export CSV</button>
+          </div>
+        </div>
       </div>
-      <div style="display:flex;gap:10px;flex-wrap:wrap;">
-        <button type="button" class="btn-red" id="admin-add-eq-btn" style="padding:10px 20px;font-size:14px;">+ Add New Equipment</button>
-        <button type="button" class="btn-filter-dark" id="admin-export-csv-btn">📥 Export Inventory CSV</button>
-      </div>
-    </div>
 
-    <div style="overflow-x:auto;border:1px solid #cbd5e1;border-radius:4px;">
-      <table class="admin-table">
-        <thead>
-          <tr>
-            <th>Stock #</th>
-            <th>Title / Make</th>
-            <th>Category</th>
-            <th>Branch</th>
-            <th>Daily ($)</th>
-            <th>Weekend ($)</th>
-            <th>Weekly ($)</th>
-            <th>Monthly ($)</th>
-            <th>Status</th>
-            <th>Actions</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${list.map((u) => `
+      ${state.adminSelectedIds.length > 0 ? `
+        <div class="admin-bulk-bar">
+          <div>
+            <strong>${state.adminSelectedIds.length}</strong> unit${state.adminSelectedIds.length === 1 ? '' : 's'} selected
+          </div>
+          <div class="admin-btn-group">
+            <button type="button" class="admin-btn admin-btn--sm" data-bulk-status="Available">Mark Available</button>
+            <button type="button" class="admin-btn admin-btn--sm" data-bulk-status="On Rent">Mark On Rent</button>
+            <button type="button" class="admin-btn admin-btn--sm" data-bulk-status="Maintenance">Mark Maintenance</button>
+            <select id="admin-bulk-branch-select" class="admin-select" style="padding:4px 8px;font-size:12px;">
+              <option value="">Move Branch...</option>
+              <option value="Manchester, ME">Manchester, ME</option>
+              <option value="Hermon, ME">Hermon, ME</option>
+              <option value="Manchester & Hermon, ME">Both Branches</option>
+            </select>
+            <button type="button" class="admin-btn admin-btn--sm" id="admin-clear-sel-btn">Deselect</button>
+          </div>
+        </div>
+      ` : ''}
+
+      <div class="admin-table-wrap">
+        <table class="admin-table">
+          <thead>
             <tr>
-              <td><strong>${escapeHtml(u.stock_number || '—')}</strong></td>
-              <td>
-                <div style="font-weight:700;">${escapeHtml(u.title)}</div>
-                <div style="font-size:12px;color:#64748b;">${escapeHtml(u.summary_specs || '').slice(0, 65)}</div>
-              </td>
-              <td>${escapeHtml(u.category)}</td>
-              <td>${escapeHtml(u.location)}</td>
-              <td><strong>$${fmtMoney(u.daily_rate)}</strong></td>
-              <td>$${fmtMoney(u.weekend_rate)}</td>
-              <td><strong>$${fmtMoney(u.weekly_rate)}</strong></td>
-              <td><strong>$${fmtMoney(u.monthly_rate)}</strong></td>
-              <td><span class="status-badge status-${escapeHtml(u.status || 'Available')}">${escapeHtml(u.status || 'Available')}</span></td>
-              <td style="white-space:nowrap;">
-                <button type="button" class="btn-filter-dark" style="padding:5px 10px;font-size:12px;" data-edit-eq="${u.id}">Edit</button>
-                <button type="button" class="btn-filter-dark" style="padding:5px 10px;font-size:12px;background:#991b1b;" data-del-eq="${u.id}">Delete</button>
-              </td>
+              <th style="width:36px;"><input type="checkbox" id="admin-select-all" ${allPageSelected ? 'checked' : ''} aria-label="Select all on page" /></th>
+              <th style="width:36px;" title="Featured on catalog">★</th>
+              <th>Unit</th>
+              <th>Category</th>
+              <th>Branch</th>
+              <th>Daily</th>
+              <th>Weekend</th>
+              <th>Weekly</th>
+              <th>Monthly</th>
+              <th>Status</th>
+              <th>Actions</th>
             </tr>
-          `).join('')}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            ${pageItems.length === 0 ? `
+              <tr>
+                <td colspan="11" style="text-align:center;padding:36px;color:#64748b;">
+                  No equipment units match your current filters.
+                </td>
+              </tr>
+            ` : pageItems.map((u) => {
+              const st = normalizeUnitStatus(u.status);
+              const imgUrl = sanitizeUrl(u.image_url, '/images/categories/cta1.svg');
+              return `
+                <tr>
+                  <td>
+                    <input type="checkbox" class="admin-row-cb" data-select-id="${escapeHtml(u.id)}" ${selectedSet.has(String(u.id)) ? 'checked' : ''} aria-label="Select ${escapeHtml(u.title)}" />
+                  </td>
+                  <td>
+                    <button type="button" class="admin-star-btn ${u.is_featured ? 'active' : ''}" data-toggle-featured="${escapeHtml(u.id)}" title="${u.is_featured ? 'Featured unit (click to unfeature)' : 'Click to feature'}">
+                      ${u.is_featured ? '★' : '☆'}
+                    </button>
+                  </td>
+                  <td>
+                    <div class="admin-unit-cell">
+                      <img src="${escapeHtml(imgUrl)}" alt="" class="admin-unit-thumb" loading="lazy" data-fallback-equipment="1" />
+                      <div>
+                        <div class="admin-unit-title">${escapeHtml(u.title)}</div>
+                        <div class="admin-unit-sub">
+                          ${u.stock_number ? `<strong>#${escapeHtml(u.stock_number)}</strong> · ` : ''}${escapeHtml(u.make || '')}${u.summary_specs ? ` · ${escapeHtml(u.summary_specs).slice(0, 52)}` : ''}
+                        </div>
+                      </div>
+                    </div>
+                  </td>
+                  <td><span class="admin-cat-chip">${escapeHtml(u.category)}</span></td>
+                  <td style="white-space:nowrap;">${escapeHtml(u.location || 'Both')}</td>
+                  <td class="admin-rate-cell"><strong>$${fmtMoney(u.daily_rate)}</strong></td>
+                  <td class="admin-rate-cell">$${fmtMoney(u.weekend_rate)}</td>
+                  <td class="admin-rate-cell"><strong>$${fmtMoney(u.weekly_rate)}</strong></td>
+                  <td class="admin-rate-cell"><strong>$${fmtMoney(u.monthly_rate)}</strong></td>
+                  <td>
+                    <select
+                      class="admin-inline-status admin-inline-status--${statusClassSuffix(st)}"
+                      data-inline-status="${escapeHtml(u.id)}"
+                      aria-label="Status for ${escapeHtml(u.title)}"
+                    >
+                      ${['Available', 'On Rent', 'Maintenance', 'Unavailable'].map((opt) => `<option value="${opt}" ${st === opt ? 'selected' : ''}>${opt}</option>`).join('')}
+                    </select>
+                  </td>
+                  <td>
+                    <div class="admin-row-actions">
+                      <button type="button" class="admin-btn admin-btn--dark admin-btn--sm" data-edit-eq="${escapeHtml(u.id)}">Edit</button>
+                      <button type="button" class="admin-btn admin-btn--sm" data-dup-eq="${escapeHtml(u.id)}" title="Duplicate unit">Copy</button>
+                      <a href="/inventory/${escapeHtml(u.id)}" data-nav="/inventory/${escapeHtml(u.id)}" class="admin-btn admin-btn--sm" title="View on website">View</a>
+                      <button type="button" class="admin-btn admin-btn--danger admin-btn--sm" data-del-eq="${escapeHtml(u.id)}" title="Delete unit">✕</button>
+                    </div>
+                  </td>
+                </tr>
+              `;
+            }).join('')}
+          </tbody>
+        </table>
+      </div>
+
+      <div class="admin-pagination">
+        <div>
+          Showing <strong>${totalFiltered ? startIdx + 1 : 0}–${Math.min(startIdx + perPage, totalFiltered)}</strong> of <strong>${totalFiltered}</strong> units
+          ${hasFilters ? ` (filtered from ${state.equipment.length})` : ''}
+        </div>
+        <div class="admin-btn-group">
+          <label style="font-size:12.5px;display:inline-flex;align-items:center;gap:6px;">
+            Per page:
+            <select id="admin-per-page" class="admin-select" style="padding:4px 8px;font-size:12.5px;">
+              ${['25', '50', '100', 'all'].map((n) => `<option value="${n}" ${String(state.adminPerPage) === n ? 'selected' : ''}>${n === 'all' ? 'All' : n}</option>`).join('')}
+            </select>
+          </label>
+          <button type="button" class="admin-btn admin-btn--sm" id="admin-prev-page" ${state.adminPage <= 1 ? 'disabled' : ''}>← Prev</button>
+          <span style="font-weight:700;padding:0 4px;">Page ${state.adminPage} / ${totalPages}</span>
+          <button type="button" class="admin-btn admin-btn--sm" id="admin-next-page" ${state.adminPage >= totalPages ? 'disabled' : ''}>Next →</button>
+        </div>
+      </div>
     </div>
   `;
 }
 
 function bindAdminInventoryEvents(root) {
+  const rerenderTab = (focusId = null) => {
+    const tabEl = document.getElementById('admin-tab-content');
+    if (tabEl) {
+      tabEl.innerHTML = renderAdminInventoryTab();
+      bindAdminInventoryEvents(root);
+      if (focusId) {
+        const el = document.getElementById(focusId);
+        if (el) {
+          el.focus();
+          if (el.setSelectionRange) el.setSelectionRange(el.value.length, el.value.length);
+        }
+      }
+    }
+  };
+
   const searchEl = document.getElementById('admin-eq-search');
   if (searchEl) {
     searchEl.addEventListener('input', (e) => {
       state.adminSearch = e.target.value;
-      renderAdminView(root);
-      const input = document.getElementById('admin-eq-search');
-      if (input) {
-        input.focus();
-        input.setSelectionRange(input.value.length, input.value.length);
+      state.adminPage = 1;
+      rerenderTab('admin-eq-search');
+    });
+  }
+
+  const bindSelectFilter = (id, key) => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.addEventListener('change', (e) => {
+        state[key] = e.target.value;
+        state.adminPage = 1;
+        rerenderTab();
+      });
+    }
+  };
+  bindSelectFilter('admin-eq-cat', 'adminCategory');
+  bindSelectFilter('admin-eq-branch', 'adminBranch');
+  bindSelectFilter('admin-eq-status', 'adminStatus');
+  bindSelectFilter('admin-eq-sort', 'adminSort');
+
+  const clearBtn = document.getElementById('admin-clear-filters-btn');
+  if (clearBtn) {
+    clearBtn.addEventListener('click', () => {
+      state.adminSearch = '';
+      state.adminCategory = '';
+      state.adminBranch = '';
+      state.adminStatus = '';
+      state.adminPage = 1;
+      rerenderTab();
+    });
+  }
+
+  const perPageEl = document.getElementById('admin-per-page');
+  if (perPageEl) {
+    perPageEl.addEventListener('change', (e) => {
+      state.adminPerPage = e.target.value === 'all' ? 'all' : Number(e.target.value);
+      state.adminPage = 1;
+      rerenderTab();
+    });
+  }
+
+  const prevBtn = document.getElementById('admin-prev-page');
+  if (prevBtn) {
+    prevBtn.addEventListener('click', () => {
+      if (state.adminPage > 1) {
+        state.adminPage -= 1;
+        rerenderTab();
       }
     });
   }
 
-  const addBtn = document.getElementById('admin-add-eq-btn');
-  if (addBtn) {
-    addBtn.addEventListener('click', () => openAdminEquipmentModal(null, root));
+  const nextBtn = document.getElementById('admin-next-page');
+  if (nextBtn) {
+    nextBtn.addEventListener('click', () => {
+      state.adminPage += 1;
+      rerenderTab();
+    });
   }
 
+  // Row selection & Select All
+  const selectAllEl = document.getElementById('admin-select-all');
+  if (selectAllEl) {
+    selectAllEl.addEventListener('change', () => {
+      const checked = selectAllEl.checked;
+      const pageIds = Array.from(document.querySelectorAll('.admin-row-cb')).map((cb) => cb.getAttribute('data-select-id'));
+      const set = new Set(state.adminSelectedIds.map(String));
+      pageIds.forEach((id) => {
+        if (checked) set.add(String(id));
+        else set.delete(String(id));
+      });
+      state.adminSelectedIds = Array.from(set);
+      rerenderTab();
+    });
+  }
+
+  document.querySelectorAll('.admin-row-cb').forEach((cb) => {
+    cb.addEventListener('change', () => {
+      const id = String(cb.getAttribute('data-select-id'));
+      const set = new Set(state.adminSelectedIds.map(String));
+      if (cb.checked) set.add(id);
+      else set.delete(id);
+      state.adminSelectedIds = Array.from(set);
+      rerenderTab();
+    });
+  });
+
+  const clearSelBtn = document.getElementById('admin-clear-sel-btn');
+  if (clearSelBtn) {
+    clearSelBtn.addEventListener('click', () => {
+      state.adminSelectedIds = [];
+      rerenderTab();
+    });
+  }
+
+  // Bulk status updates
+  document.querySelectorAll('[data-bulk-status]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const nextStatus = btn.getAttribute('data-bulk-status');
+      const ids = state.adminSelectedIds.map(Number).filter(Boolean);
+      if (!ids.length) return;
+      const res = await adminFetch('/api/admin/equipment/bulk', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids, status: nextStatus })
+      });
+      if (res.ok) {
+        state.equipment.forEach((u) => {
+          if (ids.includes(Number(u.id))) u.status = nextStatus;
+        });
+        state.adminSelectedIds = [];
+        renderAdminShell(root);
+        showAdminToast(`Marked ${ids.length} unit${ids.length === 1 ? '' : 's'} as ${nextStatus}.`);
+      } else {
+        showAdminToast('Bulk status update failed.', true);
+      }
+    });
+  });
+
+  const bulkBranchSel = document.getElementById('admin-bulk-branch-select');
+  if (bulkBranchSel) {
+    bulkBranchSel.addEventListener('change', async () => {
+      const loc = bulkBranchSel.value;
+      const ids = state.adminSelectedIds.map(Number).filter(Boolean);
+      if (!loc || !ids.length) return;
+      const res = await adminFetch('/api/admin/equipment/bulk', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids, location: loc })
+      });
+      if (res.ok) {
+        state.equipment.forEach((u) => {
+          if (ids.includes(Number(u.id))) u.location = loc;
+        });
+        state.adminSelectedIds = [];
+        renderAdminShell(root);
+        showAdminToast(`Moved ${ids.length} unit${ids.length === 1 ? '' : 's'} to ${loc}.`);
+      } else {
+        showAdminToast('Bulk branch move failed.', true);
+      }
+    });
+  }
+
+  // Inline 1-click status change
+  document.querySelectorAll('[data-inline-status]').forEach((sel) => {
+    sel.addEventListener('change', async () => {
+      const id = sel.getAttribute('data-inline-status');
+      const nextStatus = sel.value;
+      const res = await adminFetch(`/api/admin/equipment/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: nextStatus })
+      });
+      if (res.ok) {
+        const unit = state.equipment.find((u) => String(u.id) === String(id));
+        if (unit) unit.status = nextStatus;
+        renderAdminShell(root);
+        showAdminToast(`Updated status to "${nextStatus}".`);
+      } else {
+        showAdminToast('Could not update unit status.', true);
+        rerenderTab();
+      }
+    });
+  });
+
+  // Inline 1-click featured toggle
+  document.querySelectorAll('[data-toggle-featured]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.getAttribute('data-toggle-featured');
+      const unit = state.equipment.find((u) => String(u.id) === String(id));
+      if (!unit) return;
+      const nextFeatured = unit.is_featured ? 0 : 1;
+      const res = await adminFetch(`/api/admin/equipment/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ is_featured: Boolean(nextFeatured) })
+      });
+      if (res.ok) {
+        unit.is_featured = nextFeatured;
+        rerenderTab();
+        showAdminToast(nextFeatured ? 'Added to featured units.' : 'Removed from featured units.');
+      } else {
+        showAdminToast('Could not update featured state.', true);
+      }
+    });
+  });
+
+  // Edit / Duplicate / Delete buttons
   document.querySelectorAll('[data-edit-eq]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const id = btn.getAttribute('data-edit-eq');
@@ -2311,17 +2882,29 @@ function bindAdminInventoryEvents(root) {
     });
   });
 
+  document.querySelectorAll('[data-dup-eq]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.getAttribute('data-dup-eq');
+      const unit = state.equipment.find((u) => String(u.id) === String(id));
+      if (!unit) return;
+      const clone = { ...unit, id: null, title: `${unit.title} (Copy)`, stock_number: '' };
+      openAdminEquipmentModal(clone, root, { forceCreate: true });
+    });
+  });
+
   document.querySelectorAll('[data-del-eq]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const id = btn.getAttribute('data-del-eq');
       const unit = state.equipment.find((u) => String(u.id) === String(id));
-      if (!confirm(`Delete "${unit ? unit.title : id}" from inventory?`)) return;
-      const res = await adminFetch(`/api/admin/equipment/${id}`, {
-        method: 'DELETE'
-      });
+      if (!confirm(`Delete "${unit ? unit.title : id}" from inventory? This cannot be undone.`)) return;
+      const res = await adminFetch(`/api/admin/equipment/${id}`, { method: 'DELETE' });
       if (res.ok) {
+        state.adminSelectedIds = state.adminSelectedIds.filter((sid) => String(sid) !== String(id));
         await loadInitialData();
-        renderAdminView(root);
+        renderAdminShell(root);
+        showAdminToast('Equipment unit deleted.');
+      } else {
+        showAdminToast('Failed to delete equipment unit.', true);
       }
     });
   });
@@ -2329,36 +2912,39 @@ function bindAdminInventoryEvents(root) {
   const exportBtn = document.getElementById('admin-export-csv-btn');
   if (exportBtn) {
     exportBtn.addEventListener('click', () => {
-      const headers = ['id', 'stock_number', 'title', 'make', 'model', 'category', 'vehicle_type', 'location', 'daily_rate', 'weekend_rate', 'weekly_rate', 'monthly_rate', 'fuel_type', 'horsepower', 'weight', 'summary_specs'];
-      const csvRows = [headers.join(',')];
-      for (const u of state.equipment) {
-        csvRows.push(headers.map((h) => `"${String(u[h] ?? '').replace(/"/g, '""')}"`).join(','));
-      }
-      const blob = new Blob([csvRows.join('\n')], { type: 'text/csv' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = 'maine-equipment-rentals-inventory.csv';
-      a.click();
+      const list = getFilteredAdminEquipment();
+      exportEquipmentCsv(list);
+      showAdminToast(`Exported ${list.length} units to CSV.`);
     });
   }
 }
 
-function openAdminEquipmentModal(unit, root) {
+function openAdminEquipmentModal(unit, root, { forceCreate = false } = {}) {
   const dialog = document.getElementById('admin-eq-modal');
   const titleEl = document.getElementById('admin-eq-modal-title');
   const bodyEl = document.getElementById('admin-eq-modal-body');
-  const isEdit = Boolean(unit);
-  titleEl.textContent = isEdit ? `Edit Equipment: ${unit.title}` : 'Add New Rental Equipment';
+  const isEdit = Boolean(unit && unit.id && !forceCreate);
+  titleEl.textContent = isEdit ? `Edit Unit: ${unit.title}` : 'Add New Rental Equipment';
 
   const u = unit || {
-    title: '', make: 'Wacker Neuson', model: '', category: 'Excavators', vehicle_type: 'Excavator',
-    stock_number: '', location: 'Manchester', daily_rate: 250, weekend_rate: 375, weekly_rate: 850, monthly_rate: 2200,
-    summary_specs: '', fuel_type: 'Diesel', horsepower: '', weight: '', image_url: '/images/equipment/excavator-xcmg-xe27u.svg',
-    status: 'Available', is_new: 0
+    title: '', make: 'Wacker Neuson', model: '', year: '', category: 'Excavators', vehicle_type: 'Excavator',
+    stock_number: '', location: 'Manchester & Hermon, ME', daily_rate: 250, weekend_rate: 375, weekly_rate: 850, monthly_rate: 2200,
+    summary_specs: '', general_info: '', fuel_type: 'Diesel', engine: '', horsepower: '', weight: '', lift_capacity: '',
+    image_url: '/images/categories/cta1.svg', status: 'Available', is_new: 0, is_featured: 1
   };
+  const currentStatus = normalizeUnitStatus(u.status);
+  const previewSrc = sanitizeUrl(u.image_url, '/images/categories/cta1.svg');
 
   bodyEl.innerHTML = `
     <form id="admin-eq-form">
+      <div class="admin-modal-preview">
+        <img id="admin-eq-img-preview" src="${escapeHtml(previewSrc)}" alt="Unit preview" data-fallback-equipment="1" />
+        <div style="flex:1;">
+          <div style="font-weight:700;font-size:13px;color:#0f172a;margin-bottom:4px;">Equipment Photo URL</div>
+          <input type="text" id="admin-eq-img-input" name="image_url" class="ds-input" value="${escapeHtml(u.image_url || '')}" placeholder="https://... or /images/..." />
+        </div>
+      </div>
+
       <div class="ds-form-row-2">
         <div class="ds-form-group">
           <label style="font-size:12px;font-weight:700;">Full Title *</label>
@@ -2366,19 +2952,21 @@ function openAdminEquipmentModal(unit, root) {
         </div>
         <div class="ds-form-group">
           <label style="font-size:12px;font-weight:700;">Stock Number</label>
-          <input type="text" name="stock_number" class="ds-input" value="${escapeHtml(u.stock_number)}" />
+          <input type="text" name="stock_number" class="ds-input" value="${escapeHtml(u.stock_number || '')}" />
         </div>
       </div>
+
       <div class="ds-form-row-2">
         <div class="ds-form-group">
           <label style="font-size:12px;font-weight:700;">Make / Brand *</label>
-          <input type="text" name="make" class="ds-input" value="${escapeHtml(u.make)}" required />
+          <input type="text" name="make" class="ds-input" value="${escapeHtml(u.make || '')}" required />
         </div>
         <div class="ds-form-group">
           <label style="font-size:12px;font-weight:700;">Model *</label>
-          <input type="text" name="model" class="ds-input" value="${escapeHtml(u.model)}" required />
+          <input type="text" name="model" class="ds-input" value="${escapeHtml(u.model || '')}" required />
         </div>
       </div>
+
       <div class="ds-form-row-2">
         <div class="ds-form-group">
           <label style="font-size:12px;font-weight:700;">Category *</label>
@@ -2389,157 +2977,311 @@ function openAdminEquipmentModal(unit, root) {
         <div class="ds-form-group">
           <label style="font-size:12px;font-weight:700;">Branch Location</label>
           <select name="location" class="ds-select">
-            <option value="Manchester" ${u.location === 'Manchester' ? 'selected' : ''}>Manchester, ME</option>
-            <option value="Hermon" ${u.location === 'Hermon' ? 'selected' : ''}>Hermon, ME</option>
-            <option value="Manchester & Hermon" ${u.location === 'Manchester & Hermon' ? 'selected' : ''}>Both Branches</option>
+            <option value="Manchester & Hermon, ME" ${(u.location || '').includes('Manchester') && (u.location || '').includes('Hermon') ? 'selected' : ''}>Both Branches (Manchester &amp; Hermon)</option>
+            <option value="Manchester, ME" ${(u.location || '').includes('Manchester') && !(u.location || '').includes('Hermon') ? 'selected' : ''}>Manchester, ME</option>
+            <option value="Hermon, ME" ${(u.location || '').includes('Hermon') && !(u.location || '').includes('Manchester') ? 'selected' : ''}>Hermon, ME</option>
           </select>
         </div>
       </div>
+
+      <div class="ds-form-row-2">
+        <div class="ds-form-group">
+          <label style="font-size:12px;font-weight:700;">Status</label>
+          <select name="status" class="ds-select">
+            <option value="Available" ${currentStatus === 'Available' ? 'selected' : ''}>Available</option>
+            <option value="On Rent" ${currentStatus === 'On Rent' ? 'selected' : ''}>On Rent</option>
+            <option value="Maintenance" ${currentStatus === 'Maintenance' ? 'selected' : ''}>Maintenance</option>
+            <option value="Unavailable" ${currentStatus === 'Unavailable' ? 'selected' : ''}>Unavailable</option>
+          </select>
+        </div>
+        <div class="ds-form-group">
+          <label style="font-size:12px;font-weight:700;">Year</label>
+          <input type="number" name="year" class="ds-input" value="${escapeHtml(u.year ?? '')}" placeholder="e.g. 2025" />
+        </div>
+      </div>
+
       <div class="ds-form-row-2">
         <div class="ds-form-group">
           <label style="font-size:12px;font-weight:700;">Daily Rate ($)</label>
-          <input type="number" step="0.01" name="daily_rate" class="ds-input" value="${u.daily_rate ?? ''}" required />
+          <input type="number" step="0.01" name="daily_rate" class="ds-input" value="${u.daily_rate ?? ''}" />
         </div>
         <div class="ds-form-group">
           <label style="font-size:12px;font-weight:700;">Weekend Rate ($)</label>
-          <input type="number" step="0.01" name="weekend_rate" class="ds-input" value="${u.weekend_rate ?? ''}" required />
+          <input type="number" step="0.01" name="weekend_rate" class="ds-input" value="${u.weekend_rate ?? ''}" />
         </div>
       </div>
       <div class="ds-form-row-2">
         <div class="ds-form-group">
           <label style="font-size:12px;font-weight:700;">Weekly Rate ($)</label>
-          <input type="number" step="0.01" name="weekly_rate" class="ds-input" value="${u.weekly_rate ?? ''}" required />
+          <input type="number" step="0.01" name="weekly_rate" class="ds-input" value="${u.weekly_rate ?? ''}" />
         </div>
         <div class="ds-form-group">
           <label style="font-size:12px;font-weight:700;">Monthly Rate ($)</label>
-          <input type="number" step="0.01" name="monthly_rate" class="ds-input" value="${u.monthly_rate ?? ''}" required />
+          <input type="number" step="0.01" name="monthly_rate" class="ds-input" value="${u.monthly_rate ?? ''}" />
         </div>
       </div>
+
       <div class="ds-form-group">
         <label style="font-size:12px;font-weight:700;">Summary Specifications Banner</label>
-        <input type="text" name="summary_specs" class="ds-input" value="${escapeHtml(u.summary_specs)}" placeholder="e.g. 14,360lbs - 6 Way Blade - Open Cab" />
+        <input type="text" name="summary_specs" class="ds-input" value="${escapeHtml(u.summary_specs || '')}" placeholder="e.g. 14,360lbs - 6 Way Blade - Open Cab" />
       </div>
       <div class="ds-form-group">
-        <label style="font-size:12px;font-weight:700;">General Info (Displayed on Unit Detail Page)</label>
-        <textarea name="general_info" class="ds-input" rows="5" placeholder="Enter unit description, features, and specifications...">${escapeHtml(u.general_info || '')}</textarea>
+        <label style="font-size:12px;font-weight:700;">General Info (Unit Detail Page)</label>
+        <textarea name="general_info" class="ds-input" rows="4" placeholder="Enter unit description, features, and specifications...">${escapeHtml(u.general_info || '')}</textarea>
       </div>
+
       <div class="ds-form-row-2">
         <div class="ds-form-group">
           <label style="font-size:12px;font-weight:700;">Fuel Type</label>
-          <input type="text" name="fuel_type" class="ds-input" value="${escapeHtml(u.fuel_type)}" />
+          <input type="text" name="fuel_type" class="ds-input" value="${escapeHtml(u.fuel_type || '')}" />
         </div>
         <div class="ds-form-group">
-          <label style="font-size:12px;font-weight:700;">Horsepower</label>
-          <input type="text" name="horsepower" class="ds-input" value="${escapeHtml(u.horsepower)}" />
+          <label style="font-size:12px;font-weight:700;">Engine</label>
+          <input type="text" name="engine" class="ds-input" value="${escapeHtml(u.engine || '')}" />
         </div>
       </div>
       <div class="ds-form-row-2">
         <div class="ds-form-group">
-          <label style="font-size:12px;font-weight:700;">Operating Weight</label>
-          <input type="text" name="weight" class="ds-input" value="${escapeHtml(u.weight)}" />
+          <label style="font-size:12px;font-weight:700;">Horsepower</label>
+          <input type="text" name="horsepower" class="ds-input" value="${escapeHtml(u.horsepower || '')}" />
         </div>
         <div class="ds-form-group">
-          <label style="font-size:12px;font-weight:700;">Status</label>
-          <select name="status" class="ds-select">
-            <option value="Available" ${u.status === 'Available' ? 'selected' : ''}>Available</option>
-            <option value="Out on Rent" ${u.status === 'Out on Rent' ? 'selected' : ''}>Out on Rent</option>
-            <option value="Maintenance" ${u.status === 'Maintenance' ? 'selected' : ''}>Maintenance</option>
-          </select>
+          <label style="font-size:12px;font-weight:700;">Operating Weight</label>
+          <input type="text" name="weight" class="ds-input" value="${escapeHtml(u.weight || '')}" />
         </div>
       </div>
       <div class="ds-form-group">
-        <label style="font-size:12px;font-weight:700;">Image URL</label>
-        <input type="text" name="image_url" class="ds-input" value="${escapeHtml(u.image_url)}" />
+        <label style="font-size:12px;font-weight:700;">Lift / Load Capacity</label>
+        <input type="text" name="lift_capacity" class="ds-input" value="${escapeHtml(u.lift_capacity || '')}" />
       </div>
+
+      <div class="admin-checkbox-row">
+        <label>
+          <input type="checkbox" name="is_featured" ${u.is_featured !== 0 ? 'checked' : ''} />
+          Featured Unit (prioritized in catalog)
+        </label>
+        <label>
+          <input type="checkbox" name="is_new" ${u.is_new ? 'checked' : ''} />
+          Show "New" Badge
+        </label>
+      </div>
+
+      <div id="admin-eq-form-err" style="color:#b10000;font-weight:700;font-size:13px;margin-bottom:10px;"></div>
       <div class="ds-submit-wrap">
-        <button type="submit" class="btn-red" style="width:100%;">${isEdit ? 'Save Changes' : 'Create Equipment Unit'}</button>
+        <button type="submit" id="admin-eq-submit-btn" class="btn-red" style="width:100%;">${isEdit ? 'Save Changes' : 'Create Equipment Unit'}</button>
       </div>
     </form>
   `;
 
   dialog.showModal();
 
+  const imgInput = document.getElementById('admin-eq-img-input');
+  const imgPrev = document.getElementById('admin-eq-img-preview');
+  if (imgInput && imgPrev) {
+    imgInput.addEventListener('input', () => {
+      imgPrev.src = sanitizeUrl(imgInput.value, '/images/categories/cta1.svg');
+    });
+  }
+
   document.getElementById('admin-eq-form').addEventListener('submit', async (e) => {
     e.preventDefault();
+    const errEl = document.getElementById('admin-eq-form-err');
+    const submitBtn = document.getElementById('admin-eq-submit-btn');
+    errEl.textContent = '';
+    submitBtn.disabled = true;
+    submitBtn.textContent = isEdit ? 'Saving...' : 'Creating...';
+
     const fd = new FormData(e.target);
     const payload = Object.fromEntries(fd.entries());
+    payload.is_featured = Boolean(e.target.querySelector('input[name="is_featured"]').checked);
+    payload.is_new = Boolean(e.target.querySelector('input[name="is_new"]').checked);
+
     const url = isEdit ? `/api/admin/equipment/${unit.id}` : '/api/admin/equipment';
     const method = isEdit ? 'PUT' : 'POST';
 
-    const res = await adminFetch(url, {
-      method,
-      headers: {
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(payload)
-    });
-
-    if (res.ok) {
-      dialog.close();
-      await loadInitialData();
-      renderAdminView(root);
+    try {
+      const res = await adminFetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        dialog.close();
+        await loadInitialData();
+        renderAdminShell(root);
+        showAdminToast(isEdit ? 'Equipment changes saved!' : 'New equipment unit created!');
+      } else {
+        errEl.textContent = data.error || 'Failed to save equipment.';
+        submitBtn.disabled = false;
+        submitBtn.textContent = isEdit ? 'Save Changes' : 'Create Equipment Unit';
+      }
+    } catch {
+      errEl.textContent = 'Network error while saving equipment.';
+      submitBtn.disabled = false;
+      submitBtn.textContent = isEdit ? 'Save Changes' : 'Create Equipment Unit';
     }
   });
 }
 
 function renderAdminLeadsTab() {
-  if (state.adminLeads.length === 0) {
-    return `<div style="padding:36px;text-align:center;background:#f8fafc;border:1px solid #cbd5e1;">No leads or applications submitted yet.</div>`;
-  }
+  const filtered = getFilteredAdminLeads();
+  const hasFilters = Boolean(state.adminLeadSearch || state.adminLeadStatus || state.adminLeadType || state.adminLeadBranch);
 
   return `
-    <h2 style="margin-top:0;">Customer Quote Requests, Reservations &amp; Job Applications</h2>
-    <div style="overflow-x:auto;border:1px solid #cbd5e1;border-radius:4px;">
-      <table class="admin-table">
-        <thead>
-          <tr>
-            <th>ID / Date</th>
-            <th>Type</th>
-            <th>Customer</th>
-            <th>Branch</th>
-            <th>Equipment / Details</th>
-            <th>Comments / Resume</th>
-            <th>Status</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${state.adminLeads.map((l) => `
-            <tr>
-              <td style="white-space:nowrap;">
-                <strong>#${escapeHtml(l.id)}</strong><br/>
-                <span style="font-size:11.5px;color:#64748b;">${escapeHtml(l.created_at || '')}</span>
-              </td>
-              <td><strong style="text-transform:uppercase;font-size:12px;">${escapeHtml(l.lead_type)}</strong></td>
-              <td>
-                <strong>${escapeHtml(l.first_name)} ${escapeHtml(l.last_name)}</strong><br/>
-                <a href="mailto:${escapeHtml(l.email)}" style="color:#0284c7;">${escapeHtml(l.email)}</a><br/>
-                <a href="tel:${escapeHtml(l.phone)}">${escapeHtml(l.phone || '')}</a>
-              </td>
-              <td>${escapeHtml(l.location_preference || 'Manchester')}</td>
-              <td>
-                ${l.equipment_title ? `<strong>${escapeHtml(l.equipment_title)}</strong><br/>` : ''}
-                ${l.start_date ? `<span style="font-size:12px;">Dates: ${escapeHtml(l.start_date)} → ${escapeHtml(l.end_date || '?')}</span><br/>` : ''}
-                ${l.delivery_option ? `<span style="font-size:12px;">${escapeHtml(l.delivery_option)}</span>` : ''}
-                ${l.career_interests ? `<span style="font-size:12px;">Interests: ${escapeHtml(l.career_interests)}</span>` : ''}
-              </td>
-              <td style="max-width:280px;">
-                <div>${escapeHtml(l.comments || '')}</div>
-                ${l.resume_filename && isSafeResumeData(l.resume_data) ? `<button type="button" data-download-lead-id="${escapeHtml(l.id)}" class="btn-filter-dark" style="margin-top:6px;padding:4px 8px;font-size:11px;">📎 Download ${escapeHtml(l.resume_filename)}</button>` : ''}
-              </td>
-              <td>
-                <select class="filter-select" data-lead-status="${escapeHtml(l.id)}" style="padding:5px 8px;font-size:13px;font-weight:700;">
-                  ${['New', 'Contacted', 'Quoted', 'Booked', 'Archived'].map((st) => `<option value="${st}" ${l.status === st ? 'selected' : ''}>${st}</option>`).join('')}
-                </select>
-              </td>
-            </tr>
-          `).join('')}
-        </tbody>
-      </table>
+    <div class="admin-panel">
+      <div class="admin-toolbar">
+        <div class="admin-toolbar-row">
+          <div class="admin-filter-group">
+            <input
+              type="search"
+              id="admin-lead-search"
+              class="admin-search-input"
+              placeholder="Search customer name, email, phone, or equipment..."
+              value="${escapeHtml(state.adminLeadSearch)}"
+            />
+            <select id="admin-lead-status-filter" class="admin-select" aria-label="Filter leads by status">
+              <option value="">All Statuses</option>
+              ${['New', 'Contacted', 'Quoted', 'Booked', 'Archived'].map((st) => `<option value="${st}" ${state.adminLeadStatus === st ? 'selected' : ''}>${st}</option>`).join('')}
+            </select>
+            <select id="admin-lead-type-filter" class="admin-select" aria-label="Filter leads by type">
+              <option value="">All Types</option>
+              ${['quote', 'availability', 'reservation', 'contact', 'careers', 'privacy'].map((t) => `<option value="${t}" ${state.adminLeadType === t ? 'selected' : ''}>${t.charAt(0).toUpperCase() + t.slice(1)}</option>`).join('')}
+            </select>
+            <select id="admin-lead-branch-filter" class="admin-select" aria-label="Filter leads by branch">
+              <option value="">All Branches</option>
+              <option value="Manchester" ${state.adminLeadBranch === 'Manchester' ? 'selected' : ''}>Manchester</option>
+              <option value="Hermon" ${state.adminLeadBranch === 'Hermon' ? 'selected' : ''}>Hermon</option>
+            </select>
+            ${hasFilters ? `<button type="button" class="admin-btn admin-btn--sm" id="admin-lead-clear-btn">Clear</button>` : ''}
+          </div>
+          <div class="admin-btn-group">
+            <button type="button" class="admin-btn" id="admin-export-leads-btn">Export Leads CSV</button>
+          </div>
+        </div>
+      </div>
+
+      ${filtered.length === 0 ? `
+        <div style="padding:44px 20px;text-align:center;color:#64748b;">
+          ${state.adminLeads.length === 0 ? 'No customer inquiries or applications submitted yet.' : 'No leads match your current filters.'}
+        </div>
+      ` : `
+        <div class="admin-table-wrap">
+          <table class="admin-table">
+            <thead>
+              <tr>
+                <th>ID / Date</th>
+                <th>Type</th>
+                <th>Customer</th>
+                <th>Branch</th>
+                <th>Equipment / Dates</th>
+                <th>Message / Attachment</th>
+                <th>Status</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              ${filtered.map((l) => `
+                <tr>
+                  <td style="white-space:nowrap;">
+                    <strong>#${escapeHtml(l.id)}</strong><br/>
+                    <span style="font-size:11.5px;color:#64748b;">${escapeHtml(l.created_at || '')}</span>
+                  </td>
+                  <td><span class="admin-cat-chip" style="text-transform:uppercase;">${escapeHtml(l.lead_type)}</span></td>
+                  <td>
+                    <strong>${escapeHtml(l.first_name)} ${escapeHtml(l.last_name)}</strong><br/>
+                    <a href="mailto:${escapeHtml(l.email)}" style="color:#0284c7;font-weight:600;">${escapeHtml(l.email)}</a><br/>
+                    ${l.phone ? `<a href="tel:${escapeHtml(l.phone)}" style="color:#334155;">${escapeHtml(l.phone)}</a>` : ''}
+                  </td>
+                  <td style="white-space:nowrap;">${escapeHtml(l.location_preference || 'Manchester')}</td>
+                  <td>
+                    ${l.equipment_title ? `<strong>${escapeHtml(l.equipment_title)}</strong><br/>` : ''}
+                    ${l.start_date ? `<span style="font-size:12px;color:#475569;">${escapeHtml(l.start_date)} → ${escapeHtml(l.end_date || 'TBD')}</span><br/>` : ''}
+                    ${l.delivery_option ? `<span style="font-size:12px;color:#64748b;">${escapeHtml(l.delivery_option)}</span>` : ''}
+                    ${l.career_interests ? `<div style="font-size:12px;color:#475569;">Interests: ${escapeHtml(l.career_interests)}</div>` : ''}
+                  </td>
+                  <td style="max-width:300px;">
+                    <div style="white-space:pre-line;font-size:13px;color:#334155;">${escapeHtml(l.comments || '—')}</div>
+                    ${l.resume_filename && isSafeResumeData(l.resume_data) ? `<button type="button" data-download-lead-id="${escapeHtml(l.id)}" class="admin-btn admin-btn--dark admin-btn--sm" style="margin-top:6px;">📎 ${escapeHtml(l.resume_filename)}</button>` : ''}
+                  </td>
+                  <td>
+                    <select class="admin-select status-${escapeHtml(l.status || 'New')}" data-lead-status="${escapeHtml(l.id)}" style="padding:5px 8px;font-size:12.5px;border-radius:999px;">
+                      ${['New', 'Contacted', 'Quoted', 'Booked', 'Archived'].map((st) => `<option value="${st}" ${l.status === st ? 'selected' : ''}>${st}</option>`).join('')}
+                    </select>
+                  </td>
+                  <td>
+                    <button type="button" class="admin-btn admin-btn--danger admin-btn--sm" data-del-lead="${escapeHtml(l.id)}" title="Delete lead">✕</button>
+                  </td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+        <div class="admin-pagination">
+          <div>Showing <strong>${filtered.length}</strong> of <strong>${state.adminLeads.length}</strong> submissions</div>
+        </div>
+      `}
     </div>
   `;
 }
 
 function bindAdminLeadsEvents(root) {
+  const rerenderLeads = (focusId = null) => {
+    const tabEl = document.getElementById('admin-tab-content');
+    if (tabEl) {
+      tabEl.innerHTML = renderAdminLeadsTab();
+      bindAdminLeadsEvents(root);
+      if (focusId) {
+        const el = document.getElementById(focusId);
+        if (el) {
+          el.focus();
+          if (el.setSelectionRange) el.setSelectionRange(el.value.length, el.value.length);
+        }
+      }
+    }
+  };
+
+  const searchEl = document.getElementById('admin-lead-search');
+  if (searchEl) {
+    searchEl.addEventListener('input', (e) => {
+      state.adminLeadSearch = e.target.value;
+      rerenderLeads('admin-lead-search');
+    });
+  }
+
+  const bindSelect = (id, key) => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.addEventListener('change', (e) => {
+        state[key] = e.target.value;
+        rerenderLeads();
+      });
+    }
+  };
+  bindSelect('admin-lead-status-filter', 'adminLeadStatus');
+  bindSelect('admin-lead-type-filter', 'adminLeadType');
+  bindSelect('admin-lead-branch-filter', 'adminLeadBranch');
+
+  const clearBtn = document.getElementById('admin-lead-clear-btn');
+  if (clearBtn) {
+    clearBtn.addEventListener('click', () => {
+      state.adminLeadSearch = '';
+      state.adminLeadStatus = '';
+      state.adminLeadType = '';
+      state.adminLeadBranch = '';
+      rerenderLeads();
+    });
+  }
+
+  const exportBtn = document.getElementById('admin-export-leads-btn');
+  if (exportBtn) {
+    exportBtn.addEventListener('click', () => {
+      const list = getFilteredAdminLeads();
+      exportLeadsCsv(list);
+      showAdminToast(`Exported ${list.length} leads to CSV.`);
+    });
+  }
+
   document.querySelectorAll('[data-download-lead-id]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const id = btn.getAttribute('data-download-lead-id');
@@ -2563,7 +3305,7 @@ function bindAdminLeadsEvents(root) {
         a.remove();
         setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
       } catch {
-        // ignore invalid base64
+        showAdminToast('Unable to download attachment.', true);
       }
     });
   });
@@ -2572,69 +3314,177 @@ function bindAdminLeadsEvents(root) {
     sel.addEventListener('change', async (e) => {
       const id = sel.getAttribute('data-lead-status');
       const status = e.target.value;
-      await adminFetch(`/api/admin/leads/${id}`, {
+      const res = await adminFetch(`/api/admin/leads/${id}`, {
         method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json'
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status })
       });
-      renderAdminView(root);
+      if (res.ok) {
+        const lead = state.adminLeads.find((l) => String(l.id) === String(id));
+        if (lead) lead.status = status;
+        renderAdminShell(root);
+        showAdminToast(`Lead #${id} marked as ${status}.`);
+      } else {
+        showAdminToast('Failed to update lead status.', true);
+      }
+    });
+  });
+
+  document.querySelectorAll('[data-del-lead]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.getAttribute('data-del-lead');
+      if (!confirm(`Permanently delete lead #${id}?`)) return;
+      const res = await adminFetch(`/api/admin/leads/${id}`, { method: 'DELETE' });
+      if (res.ok) {
+        state.adminLeads = state.adminLeads.filter((l) => String(l.id) !== String(id));
+        renderAdminShell(root);
+        showAdminToast(`Lead #${id} deleted.`);
+      } else {
+        showAdminToast('Failed to delete lead.', true);
+      }
     });
   });
 }
 
 function renderAdminSettingsTab() {
   const s = state.settings;
+  const currentEmail = (state.adminUser && state.adminUser.email) || '';
+  const emails = [...(state.adminAllowedEmails || [])].sort();
+
   return `
-    <div class="locations-grid">
-      <div class="location-card">
-        <div class="location-card-header" style="background:#0c0d0d;">Notification Emails &amp; Branch Info</div>
-        <div class="location-card-body">
-          <form id="admin-settings-form">
-            <div class="ds-form-group">
-              <label style="font-weight:700;font-size:13px;">Primary Lead Notification Email(s)</label>
-              <input type="text" name="notification_email" class="ds-input" value="${escapeHtml(s.notification_email || 'rentals@maineequipmentrentals.com')}" />
-            </div>
-            <div class="ds-form-row-2">
-              <div class="ds-form-group">
-                <label style="font-weight:700;font-size:13px;">Manchester Phone</label>
-                <input type="text" name="manchester_phone" class="ds-input" value="${escapeHtml(s.manchester_phone || '207.621.2160')}" />
-              </div>
-              <div class="ds-form-group">
-                <label style="font-weight:700;font-size:13px;">Hermon Phone</label>
-                <input type="text" name="hermon_phone" class="ds-input" value="${escapeHtml(s.hermon_phone || '207.605.0320')}" />
-              </div>
-            </div>
-            <div class="ds-form-group">
-              <label style="font-weight:700;font-size:13px;display:block;margin-bottom:4px;">Authorized Google Admin Emails (one per line)</label>
-              <textarea name="admin_allowed_emails" class="ds-input" rows="8" style="font-family:monospace;font-size:12.5px;line-height:1.5;">${escapeHtml((state.adminAllowedEmails || []).join('\n'))}</textarea>
-              <div style="font-size:12px;color:#666;margin-top:4px;">Only these Google accounts can sign in to the MER Admin Portal. Your current email is automatically preserved so you cannot lock yourself out.</div>
-            </div>
-            <button type="submit" class="btn-red">Save Settings</button>
-            <span id="settings-saved-msg" style="margin-left:12px;color:#166534;font-weight:700;"></span>
+    <div class="admin-settings-grid">
+      <div class="admin-card">
+        <div class="admin-card-head">
+          <h3>Authorized Admin Team (${emails.length})</h3>
+          <span style="font-size:12px;color:#cbd5e1;">Google Sign-In Allowlist</span>
+        </div>
+        <div class="admin-card-body">
+          <p style="margin:0 0 12px;font-size:13.5px;color:#475569;">
+            Only Google accounts listed below can sign in to the MER Admin Portal. Adding or removing someone takes effect immediately.
+          </p>
+          <form id="admin-add-email-form" class="admin-team-add-row">
+            <input
+              type="email"
+              id="admin-new-email-input"
+              class="ds-input"
+              placeholder="name@maineequipmentrentals.com or name@sr1companies.com"
+              required
+              style="flex:1;"
+            />
+            <button type="submit" class="admin-btn admin-btn--primary">+ Add User</button>
           </form>
+          <div class="admin-team-list">
+            ${emails.map((email) => {
+              const isSelf = email.toLowerCase() === currentEmail.toLowerCase();
+              return `
+                <div class="admin-team-item">
+                  <div>
+                    <span class="admin-team-email">${escapeHtml(email)}</span>
+                    ${isSelf ? '<span class="admin-you-badge">You</span>' : ''}
+                  </div>
+                  ${isSelf
+                    ? '<span style="font-size:12px;color:#94a3b8;font-weight:700;">Protected</span>'
+                    : `<button type="button" class="admin-btn admin-btn--danger admin-btn--sm" data-remove-admin-email="${escapeHtml(email)}">Remove</button>`}
+                </div>
+              `;
+            }).join('')}
+          </div>
         </div>
       </div>
 
-      <div class="location-card">
-        <div class="location-card-header" style="background:#0c0d0d;">Price Sheet PDF Manager</div>
-        <div class="location-card-body">
-          <p style="margin-top:0;color:#444;">
-            Your downloadable Price Sheet PDF (<code>/fckimages/pdf/New-Upgraded-Price-list-7-27-2026.pdf</code>) is automatically kept in sync with your equipment database rates, or you can upload a custom PDF file.
-          </p>
-          <div style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:18px;">
-            <a href="/fckimages/pdf/New-Upgraded-Price-list-7-27-2026.pdf" target="_blank" class="btn-filter-dark">📄 View Current PDF</a>
-            <button type="button" id="regen-pdf-btn" class="btn-red">🔄 Regenerate PDF from Live Rates</button>
+      <div style="display:flex;flex-direction:column;gap:22px;">
+        <div class="admin-card">
+          <div class="admin-card-head">
+            <h3>Branch Contact &amp; Lead Alerts</h3>
           </div>
-          <span id="pdf-regen-msg" style="color:#166534;font-weight:700;"></span>
+          <div class="admin-card-body">
+            <form id="admin-settings-form">
+              <div class="ds-form-group">
+                <label style="font-weight:700;font-size:13px;display:block;margin-bottom:4px;">Lead Notification Email(s)</label>
+                <input type="text" name="notification_email" class="ds-input" value="${escapeHtml(s.notification_email || 'rentals@maineequipmentrentals.com')}" />
+                <div style="font-size:12px;color:#64748b;margin-top:4px;">Separate multiple emails with commas.</div>
+              </div>
+              <div class="ds-form-row-2">
+                <div class="ds-form-group">
+                  <label style="font-weight:700;font-size:13px;display:block;margin-bottom:4px;">Manchester Phone</label>
+                  <input type="text" name="manchester_phone" class="ds-input" value="${escapeHtml(s.manchester_phone || '207.621.2160')}" />
+                </div>
+                <div class="ds-form-group">
+                  <label style="font-weight:700;font-size:13px;display:block;margin-bottom:4px;">Hermon Phone</label>
+                  <input type="text" name="hermon_phone" class="ds-input" value="${escapeHtml(s.hermon_phone || '207.605.0320')}" />
+                </div>
+              </div>
+              <button type="submit" class="admin-btn admin-btn--primary">Save Contact Settings</button>
+              <span id="settings-saved-msg" style="margin-left:12px;color:#166534;font-weight:700;font-size:13.5px;"></span>
+            </form>
+          </div>
+        </div>
+
+        <div class="admin-card">
+          <div class="admin-card-head">
+            <h3>Price Sheet &amp; Quick Exports</h3>
+          </div>
+          <div class="admin-card-body">
+            <p style="margin:0 0 14px;font-size:13.5px;color:#475569;">
+              Access the live interactive price sheet, downloadable PDF, or export full inventory and lead backups to CSV.
+            </p>
+            <div class="admin-btn-group">
+              <a href="/price-sheet" data-nav="/price-sheet" class="admin-btn admin-btn--dark">Interactive Price Sheet</a>
+              <a href="/fckimages/pdf/New-Upgraded-Price-list-7-27-2026.pdf" target="_blank" rel="noopener" class="admin-btn">View PDF</a>
+              <button type="button" id="regen-pdf-btn" class="admin-btn admin-btn--primary">Sync Price Sheet</button>
+              <button type="button" id="settings-export-inv-btn" class="admin-btn">Inventory CSV</button>
+              <button type="button" id="settings-export-leads-btn" class="admin-btn">Leads CSV</button>
+            </div>
+            <div id="pdf-regen-msg" style="margin-top:10px;color:#166534;font-weight:700;font-size:13.5px;"></div>
+          </div>
         </div>
       </div>
     </div>
   `;
 }
 
-function bindAdminSettingsEvents() {
+function bindAdminSettingsEvents(root) {
+  const saveAllowedEmails = async (nextList, successMsg) => {
+    const res = await adminFetch('/api/admin/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ admin_allowed_emails: nextList.join('\n') })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && Array.isArray(data.allowedEmails)) {
+      state.adminAllowedEmails = data.allowedEmails;
+      renderAdminShell(root);
+      showAdminToast(successMsg);
+    } else {
+      showAdminToast(data.error || 'Failed to update authorized team.', true);
+    }
+  };
+
+  const addEmailForm = document.getElementById('admin-add-email-form');
+  if (addEmailForm) {
+    addEmailForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const input = document.getElementById('admin-new-email-input');
+      const email = (input.value || '').trim().toLowerCase();
+      if (!email || !email.includes('@')) return;
+      if (state.adminAllowedEmails.includes(email)) {
+        showAdminToast(`${email} is already authorized.`);
+        input.value = '';
+        return;
+      }
+      await saveAllowedEmails([...state.adminAllowedEmails, email], `Added ${email} to Admin Portal.`);
+    });
+  }
+
+  document.querySelectorAll('[data-remove-admin-email]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const email = btn.getAttribute('data-remove-admin-email');
+      if (!confirm(`Revoke Admin Portal access for ${email}?`)) return;
+      const nextList = state.adminAllowedEmails.filter((e) => e !== email);
+      await saveAllowedEmails(nextList, `Removed ${email} from Admin Portal.`);
+    });
+  });
+
   const form = document.getElementById('admin-settings-form');
   if (form) {
     form.addEventListener('submit', async (e) => {
@@ -2646,23 +3496,18 @@ function bindAdminSettingsEvents() {
       const payload = Object.fromEntries(fd.entries());
       const res = await adminFetch('/api/admin/settings', {
         method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json'
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
-        if (Array.isArray(data.allowedEmails)) {
-          state.adminAllowedEmails = data.allowedEmails;
-          const ta = form.querySelector('textarea[name="admin_allowed_emails"]');
-          if (ta) ta.value = data.allowedEmails.join('\n');
-        }
         await loadInitialData();
-        msgEl.textContent = '✓ Settings saved!';
+        msgEl.textContent = '✓ Saved!';
+        showAdminToast('Contact settings saved.');
       } else {
         msgEl.style.color = '#b10000';
         msgEl.textContent = data.error || 'Failed to save settings.';
+        showAdminToast(data.error || 'Failed to save settings.', true);
       }
     });
   }
@@ -2670,12 +3515,27 @@ function bindAdminSettingsEvents() {
   const regenBtn = document.getElementById('regen-pdf-btn');
   if (regenBtn) {
     regenBtn.addEventListener('click', async () => {
-      const res = await adminFetch('/api/admin/regenerate-pdf', {
-        method: 'POST'
-      });
+      const res = await adminFetch('/api/admin/regenerate-pdf', { method: 'POST' });
       if (res.ok) {
-        document.getElementById('pdf-regen-msg').textContent = '✓ Price Sheet PDF updated with latest rates!';
+        document.getElementById('pdf-regen-msg').textContent = '✓ Price Sheet synced with live rates!';
+        showAdminToast('Price Sheet synced with latest rates.');
       }
+    });
+  }
+
+  const expInv = document.getElementById('settings-export-inv-btn');
+  if (expInv) {
+    expInv.addEventListener('click', () => {
+      exportEquipmentCsv(state.equipment);
+      showAdminToast(`Exported ${state.equipment.length} units to CSV.`);
+    });
+  }
+
+  const expLeads = document.getElementById('settings-export-leads-btn');
+  if (expLeads) {
+    expLeads.addEventListener('click', () => {
+      exportLeadsCsv(state.adminLeads);
+      showAdminToast(`Exported ${state.adminLeads.length} leads to CSV.`);
     });
   }
 }

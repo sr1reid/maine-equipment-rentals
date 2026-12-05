@@ -51,6 +51,13 @@ const ALLOWED_LEAD_TYPES = new Set([
 ]);
 const ALLOWED_LEAD_STATUSES = new Set(['New', 'Contacted', 'Quoted', 'Booked', 'Archived']);
 const ALLOWED_EQUIPMENT_STATUSES = new Set(['Available', 'On Rent', 'Maintenance', 'Sold', 'Unavailable']);
+
+function normalizeEquipmentStatus(raw) {
+  const cleaned = cleanSingleLine(raw || 'Available', 40);
+  if (cleaned === 'Out on Rent') return 'On Rent';
+  return ALLOWED_EQUIPMENT_STATUSES.has(cleaned) ? cleaned : 'Available';
+}
+
 const ALLOWED_RESUME_PREFIXES = [
   'data:application/pdf;base64,',
   'data:application/msword;base64,',
@@ -105,7 +112,7 @@ function buildSecurityHeaders(request, { noStore = false, extraHeaders = {} } = 
   if (origin && isTrustedOrigin(origin, request.url)) {
     headers['Access-Control-Allow-Origin'] = origin;
     headers['Access-Control-Allow-Credentials'] = 'true';
-    headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, DELETE, OPTIONS';
+    headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, PATCH, DELETE, OPTIONS';
     headers['Access-Control-Allow-Headers'] = 'Content-Type, X-Requested-With';
   }
 
@@ -824,10 +831,8 @@ export async function onRequest(context) {
           return jsonResponse(request, { error: 'Equipment title is required.' }, 400, { noStore: true });
         }
         const cat = cleanSingleLine(b.category || 'Excavators', 100);
-        const status = ALLOWED_EQUIPMENT_STATUSES.has(cleanSingleLine(b.status || 'Available', 40))
-          ? cleanSingleLine(b.status || 'Available', 40)
-          : 'Available';
-        await db
+        const status = normalizeEquipmentStatus(b.status);
+        const info = await db
           .prepare(`
             INSERT INTO equipment (
               title, stock_number, make, model, year, category, subcategory,
@@ -861,18 +866,94 @@ export async function onRequest(context) {
             cleanSingleLine(b.lift_capacity || '', 60) || null,
             sanitizeImageUrl(b.image_url),
             status,
-            b.is_new ? 1 : 0,
-            b.is_featured !== false ? 1 : 0
+            b.is_new === true || b.is_new === 1 || b.is_new === '1' || b.is_new === 'on' ? 1 : 0,
+            b.is_featured === false || b.is_featured === 0 || b.is_featured === '0' ? 0 : 1
           )
           .run();
-        return jsonResponse(request, { ok: true }, 200, { noStore: true });
+        return jsonResponse(request, { ok: true, id: info?.meta?.last_row_id || null }, 200, { noStore: true });
       }
 
-      // PUT or DELETE /api/admin/equipment/:id
+      // POST /api/admin/equipment/bulk (bulk status or branch update)
+      if (route === 'admin/equipment/bulk' && method === 'POST') {
+        const parsed = await readJsonBody(request, MAX_JSON_BYTES);
+        if (parsed.error) {
+          return jsonResponse(request, { error: parsed.error }, parsed.status, { noStore: true });
+        }
+        const b = parsed.data;
+        const ids = Array.isArray(b.ids) ? b.ids.map(parsePositiveInt).filter(Boolean).slice(0, 300) : [];
+        if (ids.length === 0) {
+          return jsonResponse(request, { error: 'No valid equipment IDs selected.' }, 400, { noStore: true });
+        }
+        const placeholders = ids.map(() => '?').join(', ');
+        if (b.status !== undefined) {
+          const nextStatus = normalizeEquipmentStatus(b.status);
+          await db
+            .prepare(`UPDATE equipment SET status = ?, updated_at = datetime('now') WHERE id IN (${placeholders})`)
+            .bind(nextStatus, ...ids)
+            .run();
+          return jsonResponse(request, { ok: true, updated: ids.length, status: nextStatus }, 200, { noStore: true });
+        }
+        if (b.location !== undefined) {
+          const nextLocation = cleanSingleLine(b.location, 100);
+          if (!nextLocation) {
+            return jsonResponse(request, { error: 'Location is required.' }, 400, { noStore: true });
+          }
+          await db
+            .prepare(`UPDATE equipment SET location = ?, updated_at = datetime('now') WHERE id IN (${placeholders})`)
+            .bind(nextLocation, ...ids)
+            .run();
+          return jsonResponse(request, { ok: true, updated: ids.length, location: nextLocation }, 200, { noStore: true });
+        }
+        return jsonResponse(request, { error: 'No bulk update action specified.' }, 400, { noStore: true });
+      }
+
+      // PUT, PATCH, or DELETE /api/admin/equipment/:id
       if (routeParts[0] === 'admin' && routeParts[1] === 'equipment' && routeParts[2]) {
         const eqId = parsePositiveInt(routeParts[2]);
         if (!eqId) {
           return jsonResponse(request, { error: 'Invalid equipment ID.' }, 400, { noStore: true });
+        }
+
+        if (method === 'PATCH') {
+          const parsed = await readJsonBody(request, MAX_JSON_BYTES);
+          if (parsed.error) {
+            return jsonResponse(request, { error: parsed.error }, parsed.status, { noStore: true });
+          }
+          const b = parsed.data;
+          const sets = [];
+          const vals = [];
+          if (b.status !== undefined) {
+            sets.push('status = ?');
+            vals.push(normalizeEquipmentStatus(b.status));
+          }
+          if (b.location !== undefined) {
+            const loc = cleanSingleLine(b.location, 100);
+            if (loc) {
+              sets.push('location = ?');
+              vals.push(loc);
+            }
+          }
+          if (b.is_featured !== undefined) {
+            sets.push('is_featured = ?');
+            vals.push(b.is_featured ? 1 : 0);
+          }
+          if (b.is_new !== undefined) {
+            sets.push('is_new = ?');
+            vals.push(b.is_new ? 1 : 0);
+          }
+          for (const rateKey of ['daily_rate', 'weekend_rate', 'weekly_rate', 'monthly_rate']) {
+            if (b[rateKey] !== undefined) {
+              sets.push(`${rateKey} = ?`);
+              vals.push(parseNum(b[rateKey]));
+            }
+          }
+          if (sets.length === 0) {
+            return jsonResponse(request, { error: 'No updatable fields provided.' }, 400, { noStore: true });
+          }
+          sets.push("updated_at = datetime('now')");
+          vals.push(eqId);
+          await db.prepare(`UPDATE equipment SET ${sets.join(', ')} WHERE id = ?`).bind(...vals).run();
+          return jsonResponse(request, { ok: true }, 200, { noStore: true });
         }
 
         if (method === 'PUT') {
@@ -886,17 +967,17 @@ export async function onRequest(context) {
             return jsonResponse(request, { error: 'Equipment title is required.' }, 400, { noStore: true });
           }
           const cat = cleanSingleLine(b.category || 'Excavators', 100);
-          const status = ALLOWED_EQUIPMENT_STATUSES.has(cleanSingleLine(b.status || 'Available', 40))
-            ? cleanSingleLine(b.status || 'Available', 40)
-            : 'Available';
+          const status = normalizeEquipmentStatus(b.status);
           await db
             .prepare(`
               UPDATE equipment SET
-                title = ?, stock_number = ?, make = ?, model = ?,
-                category = ?, vehicle_type = ?, location = ?,
+                title = ?, stock_number = ?, make = ?, model = ?, year = ?,
+                category = ?, subcategory = ?, vehicle_type = ?, location = ?,
                 daily_rate = ?, weekend_rate = ?, weekly_rate = ?, monthly_rate = ?,
-                summary_specs = ?, general_info = ?, fuel_type = ?, horsepower = ?, weight = ?,
-                image_url = ?, status = ?, updated_at = datetime('now')
+                summary_specs = ?, general_info = ?, fuel_type = ?, engine = ?,
+                horsepower = ?, weight = ?, lift_capacity = ?,
+                image_url = ?, status = ?, is_new = ?, is_featured = ?,
+                updated_at = datetime('now')
               WHERE id = ?
             `)
             .bind(
@@ -904,7 +985,9 @@ export async function onRequest(context) {
               cleanSingleLine(b.stock_number || '', 60),
               cleanSingleLine(b.make || '', 80),
               cleanSingleLine(b.model || '', 100),
+              b.year ? parsePositiveInt(b.year) : null,
               cat,
+              cleanSingleLine(b.subcategory || cat, 100),
               cleanSingleLine(b.vehicle_type || cat, 100),
               cleanSingleLine(b.location || 'Manchester & Hermon, ME', 100),
               parseNum(b.daily_rate),
@@ -914,10 +997,14 @@ export async function onRequest(context) {
               cleanStr(b.summary_specs || '', 500),
               cleanStr(b.general_info || 'No Description is Available for this Unit', 4000),
               cleanSingleLine(b.fuel_type || '', 60) || null,
+              cleanSingleLine(b.engine || '', 100) || null,
               cleanSingleLine(b.horsepower || '', 60) || null,
               cleanSingleLine(b.weight || '', 60) || null,
+              cleanSingleLine(b.lift_capacity || '', 60) || null,
               sanitizeImageUrl(b.image_url),
               status,
+              b.is_new === true || b.is_new === 1 || b.is_new === '1' || b.is_new === 'on' ? 1 : 0,
+              b.is_featured === false || b.is_featured === 0 || b.is_featured === '0' ? 0 : 1,
               eqId
             )
             .run();
@@ -938,25 +1025,33 @@ export async function onRequest(context) {
         return jsonResponse(request, { leads: results || [] }, 200, { noStore: true });
       }
 
-      // PUT /api/admin/leads/:id
-      if (routeParts[0] === 'admin' && routeParts[1] === 'leads' && routeParts[2] && method === 'PUT') {
+      // PUT or DELETE /api/admin/leads/:id
+      if (routeParts[0] === 'admin' && routeParts[1] === 'leads' && routeParts[2]) {
         const leadId = parsePositiveInt(routeParts[2]);
         if (!leadId) {
           return jsonResponse(request, { error: 'Invalid lead ID.' }, 400, { noStore: true });
         }
-        const parsed = await readJsonBody(request, MAX_JSON_BYTES);
-        if (parsed.error) {
-          return jsonResponse(request, { error: parsed.error }, parsed.status, { noStore: true });
+
+        if (method === 'PUT') {
+          const parsed = await readJsonBody(request, MAX_JSON_BYTES);
+          if (parsed.error) {
+            return jsonResponse(request, { error: parsed.error }, parsed.status, { noStore: true });
+          }
+          const nextStatus = cleanSingleLine(parsed.data.status || '', 40);
+          if (!ALLOWED_LEAD_STATUSES.has(nextStatus)) {
+            return jsonResponse(request, { error: 'Invalid lead status.' }, 400, { noStore: true });
+          }
+          await db
+            .prepare('UPDATE leads SET status = ? WHERE id = ?')
+            .bind(nextStatus, leadId)
+            .run();
+          return jsonResponse(request, { ok: true }, 200, { noStore: true });
         }
-        const nextStatus = cleanSingleLine(parsed.data.status || '', 40);
-        if (!ALLOWED_LEAD_STATUSES.has(nextStatus)) {
-          return jsonResponse(request, { error: 'Invalid lead status.' }, 400, { noStore: true });
+
+        if (method === 'DELETE') {
+          await db.prepare('DELETE FROM leads WHERE id = ?').bind(leadId).run();
+          return jsonResponse(request, { ok: true }, 200, { noStore: true });
         }
-        await db
-          .prepare('UPDATE leads SET status = ? WHERE id = ?')
-          .bind(nextStatus, leadId)
-          .run();
-        return jsonResponse(request, { ok: true }, 200, { noStore: true });
       }
 
       // PUT /api/admin/settings
