@@ -499,11 +499,6 @@ function getFilteredEquipment() {
     list = list.filter((item) => (item.make || '').toLowerCase().includes(mLower));
   }
 
-  if (f.location) {
-    const locLower = f.location.toLowerCase();
-    list = list.filter((item) => (item.location || '').toLowerCase().includes(locLower));
-  }
-
   if (f.fuelType) {
     const fuelLower = f.fuelType.toLowerCase();
     list = list.filter((item) => (item.fuel_type || '').toLowerCase() === fuelLower);
@@ -550,7 +545,6 @@ function renderInventoryView() {
   if (state.filters.category) pills.push({ key: 'category', label: `Category: ${state.filters.category}` });
   if (state.filters.vehicleType) pills.push({ key: 'vehicleType', label: `Type: ${state.filters.vehicleType}` });
   if (state.filters.make) pills.push({ key: 'make', label: `Make: ${state.filters.make}` });
-  if (state.filters.location) pills.push({ key: 'location', label: `Branch: ${state.filters.location}` });
   if (state.filters.fuelType) pills.push({ key: 'fuelType', label: `Fuel: ${state.filters.fuelType}` });
 
   const pillsHtml = pills.length
@@ -621,12 +615,6 @@ function renderInventoryView() {
           <select id="filter-vt" class="filter-select" aria-label="Filter by Vehicle Type">
             <option value="">(All Vehicle Types)</option>
             ${allVehicleTypes.map((vt) => `<option value="${escapeHtml(vt)}" ${state.filters.vehicleType.toLowerCase() === vt.toLowerCase() ? 'selected' : ''}>${escapeHtml(vt)}</option>`).join('')}
-          </select>
-
-          <select id="filter-location" class="filter-select" aria-label="Filter by Location">
-            <option value="">(All Locations — Manchester &amp; Hermon)</option>
-            <option value="Manchester" ${state.filters.location === 'Manchester' ? 'selected' : ''}>Manchester, ME (207.621.2160)</option>
-            <option value="Hermon" ${state.filters.location === 'Hermon' ? 'selected' : ''}>Hermon, ME (207.605.0320)</option>
           </select>
 
           <select id="filter-category" class="filter-select" aria-label="Filter by Category">
@@ -780,7 +768,6 @@ function bindInventoryEvents() {
 
   bindSelect('inv-sort-select', 'sortBy');
   bindSelect('filter-vt', 'vehicleType');
-  bindSelect('filter-location', 'location');
   bindSelect('filter-category', 'category');
   bindSelect('filter-make', 'make');
   bindSelect('filter-fuel', 'fuelType');
@@ -1360,8 +1347,8 @@ function renderLocationsOverview() {
             <a href="${loc.appleMapsUrl}" target="_blank" rel="noopener noreferrer" class="loc-btn-outline">
               Apple Maps
             </a>
-            <a href="/inventory?location=${loc.city}" data-nav="/inventory?location=${loc.city}" class="btn-filter-dark">
-              ${unitCount ? `Browse ${unitCount} Units` : `Browse ${loc.city} Fleet`}
+            <a href="/inventory" data-nav="/inventory" class="btn-filter-dark">
+              Browse Rental Fleet
             </a>
             <a href="/locations/${loc.key}" data-nav="/locations/${loc.key}" class="loc-btn-outline">
               Full Hours &amp; Info
@@ -1494,8 +1481,8 @@ function renderBranchLocationView(branch) {
               <a href="${loc.appleMapsUrl}" target="_blank" rel="noopener noreferrer" class="loc-btn-outline">
                 Apple Maps
               </a>
-              <a href="/inventory?location=${loc.city}" data-nav="/inventory?location=${loc.city}" class="btn-filter-dark">
-                ${unitCount ? `Browse ${unitCount} ${loc.city} Units` : `Browse ${loc.city} Inventory`}
+              <a href="/inventory" data-nav="/inventory" class="btn-filter-dark">
+                Browse Rental Inventory
               </a>
               <a href="/reserve" data-nav="/reserve" class="loc-btn-outline">
                 Reserve / Delivery Quote
