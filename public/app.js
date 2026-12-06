@@ -3,7 +3,7 @@
 const HOMEPAGE_CATEGORIES = [
   { id: 1, label: 'Excavators', filter: 'Excavators' },
   { id: 2, label: 'Excavator Attachments', filter: 'Excavator Attachments' },
-  { id: 3, label: 'Skid Steer Loaders', filter: 'Skid Steer Loaders' },
+  { id: 3, label: 'Skid Steer Loaders', filter: 'Skid Steer Loaders', image: '/images/categories/skid-steer-loaders.png' },
   { id: 4, label: 'Compact Track Loaders', filter: 'Compact Track Loaders', image: '/images/categories/compact-track-loaders.png' },
   { id: 5, label: 'Mini Skid Steers', filter: 'Mini Skid Steers' },
   { id: 6, label: 'Skid Steer/CTL Attachments', filter: 'Skid Steer/CTL Attachments' },
