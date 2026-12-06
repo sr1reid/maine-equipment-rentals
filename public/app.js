@@ -93,8 +93,89 @@ const state = {
   adminLeadType: '',
   adminLeadBranch: '',
   adminTileSearch: '',
-  adminTileFilter: ''
+  adminTileFilter: '',
+  adminAnalytics: null,
+  adminAnalyticsLoaded: false,
+  adminAnalyticsRange: '30d',
+  adminSankeyWeight: 'units',
+  adminSankeyRight: 'tier',
+  adminFunnelMode: 'journey',
+  adminCatBarMode: 'daily',
+  adminDemandSubTab: 'units',
+  adminAnalyticsPreview: false
 };
+
+// First-party privacy-friendly visitor telemetry (zero cookies, zero PII, skips /admin)
+function getAnalyticsSessionId() {
+  try {
+    let sid = sessionStorage.getItem('mer_sid');
+    if (!sid) {
+      sid = `s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+      sessionStorage.setItem('mer_sid', sid);
+    }
+    return sid;
+  } catch {
+    return 'anon';
+  }
+}
+
+function getAnalyticsReferrerSource() {
+  try {
+    const cached = sessionStorage.getItem('mer_ref_src');
+    if (cached) return cached;
+    const params = new URLSearchParams(window.location.search || '');
+    const utm = (params.get('utm_source') || '').toLowerCase();
+    const ref = (document.referrer || '').toLowerCase();
+    let src = 'Direct';
+    if (utm.includes('google') || ref.includes('google.')) src = 'Google';
+    else if (utm.includes('facebook') || utm === 'fb' || ref.includes('facebook.') || ref.includes('fb.com')) src = 'Facebook';
+    else if (utm.includes('instagram') || utm === 'ig' || ref.includes('instagram.')) src = 'Instagram';
+    else if (utm.includes('bing') || utm.includes('yahoo') || ref.includes('bing.') || ref.includes('yahoo.')) src = 'Bing/Yahoo';
+    else if (ref.includes('sr1companies.com')) src = 'SR1 Companies';
+    else if (ref && !ref.includes(window.location.hostname.toLowerCase())) src = 'Referral';
+    sessionStorage.setItem('mer_ref_src', src);
+    return src;
+  } catch {
+    return 'Direct';
+  }
+}
+
+function getAnalyticsDeviceType() {
+  const w = window.innerWidth || 1280;
+  if (w < 768) return 'Mobile';
+  if (w < 1024) return 'Tablet';
+  return 'Desktop';
+}
+
+function trackAnalyticsEvent(eventType, details = {}) {
+  try {
+    const curPath = (window.location.pathname || '/').toLowerCase();
+    if (curPath.startsWith('/admin')) return;
+    const payload = JSON.stringify({
+      session_id: getAnalyticsSessionId(),
+      event_type: eventType,
+      path: details.path || window.location.pathname || '/',
+      category: details.category || '',
+      equipment_id: details.equipment_id || null,
+      equipment_title: details.equipment_title || '',
+      label: details.label || '',
+      referrer_source: getAnalyticsReferrerSource(),
+      device_type: getAnalyticsDeviceType()
+    });
+    if (details.useBeacon && navigator.sendBeacon) {
+      navigator.sendBeacon('/api/analytics/event', new Blob([payload], { type: 'application/json' }));
+    } else {
+      fetch('/api/analytics/event', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: payload,
+        keepalive: true
+      }).catch(() => {});
+    }
+  } catch {
+    // never interrupt UX
+  }
+}
 
 // Format currency helper
 function fmtMoney(val) {
@@ -366,10 +447,34 @@ function renderView(route) {
     case 'admin':
       document.title = 'Admin Portal | Maine Equipment Rentals';
       renderAdminView(root);
-      break;
+      return;
     default:
       root.innerHTML = renderHomeView();
       bindHomeEvents();
+  }
+
+  // Record first-party pageview & high-intent detail/price-sheet telemetry
+  const curPath = window.location.pathname || '/';
+  if (route.view === 'detail') {
+    const unit = state.equipment.find(
+      (u) => String(u.id) === String(route.id) || String(u.legacy_oid) === String(route.id)
+    );
+    trackAnalyticsEvent('pageview', { path: curPath, category: unit ? unit.category : '' });
+    if (unit) {
+      trackAnalyticsEvent('unit_view', {
+        path: curPath,
+        category: unit.category || '',
+        equipment_id: unit.id,
+        equipment_title: unit.title || ''
+      });
+    }
+  } else if (route.view === 'inventory') {
+    trackAnalyticsEvent('pageview', { path: curPath, category: state.filters.category || '' });
+  } else if (route.view === 'price-sheet') {
+    trackAnalyticsEvent('pageview', { path: curPath });
+    trackAnalyticsEvent('price_sheet_click', { path: curPath, label: 'Interactive Price Sheet' });
+  } else {
+    trackAnalyticsEvent('pageview', { path: curPath });
   }
 }
 
@@ -459,6 +564,7 @@ function bindHomeEvents() {
     searchForm.addEventListener('submit', (e) => {
       e.preventDefault();
       const q = document.getElementById('hero-search-input').value.trim();
+      if (q) trackAnalyticsEvent('search', { path: '/', label: q });
       state.filters.q = q;
       state.filters.category = '';
       state.filters.make = '';
@@ -470,6 +576,7 @@ function bindHomeEvents() {
   document.querySelectorAll('.cta-tile').forEach((tile) => {
     const handler = () => {
       const cat = tile.getAttribute('data-category');
+      trackAnalyticsEvent('category_click', { path: '/', category: cat, label: cat });
       state.filters.category = cat;
       state.filters.make = '';
       state.filters.q = '';
@@ -488,6 +595,7 @@ function bindHomeEvents() {
   document.querySelectorAll('.brand-card').forEach((card) => {
     const handler = () => {
       const make = card.getAttribute('data-make');
+      trackAnalyticsEvent('brand_click', { path: '/', label: make });
       state.filters.make = make;
       state.filters.category = '';
       state.filters.q = '';
@@ -1866,6 +1974,12 @@ function openLeadModal(leadType, unitId) {
   if (!dialog || !bodyEl) return;
 
   const unit = state.equipment.find((u) => String(u.id) === String(unitId));
+  trackAnalyticsEvent('lead_open', {
+    category: unit ? unit.category : '',
+    equipment_id: unit ? unit.id : null,
+    equipment_title: unit ? unit.title : '',
+    label: leadType || 'availability'
+  });
   const titles = {
     quote: 'Get A Quote',
     availability: 'Check Availability',
@@ -2030,6 +2144,11 @@ function bindStandardForm(formId, defaultLeadType, onSuccess) {
       });
       const data = await res.json();
       if (res.ok && data.ok) {
+        trackAnalyticsEvent('lead_submit', {
+          equipment_id: payload.equipment_id ? Number(payload.equipment_id) : null,
+          equipment_title: payload.equipment_title || '',
+          label: `${payload.lead_type || defaultLeadType} (${payload.location_preference || 'Manchester'})`
+        });
         if (statusEl) {
           statusEl.innerHTML = `<div style="background:#dcfce7;color:#166534;padding:12px;border-radius:4px;font-weight:700;">
             ✓ Thank you! Your request${data.id ? ` (#${escapeHtml(data.id)})` : ''} has been received by our ${escapeHtml(payload.location_preference || 'Manchester')} team.
@@ -2215,6 +2334,19 @@ async function refreshAdminLeads() {
   }
 }
 
+async function refreshAdminAnalytics(range = state.adminAnalyticsRange || '30d') {
+  try {
+    const res = await adminFetch(`/api/admin/analytics?range=${encodeURIComponent(range)}`);
+    if (res.ok) {
+      const d = await res.json();
+      state.adminAnalytics = d.analytics || null;
+      state.adminAnalyticsLoaded = true;
+    }
+  } catch {
+    // ignore transient error
+  }
+}
+
 async function renderAdminView(root, { forceVerify = false, refreshLeads = false } = {}) {
   // Verify HttpOnly session once per admin session (or when forced)
   if (!state.adminSessionChecked || forceVerify) {
@@ -2294,6 +2426,7 @@ async function renderAdminView(root, { forceVerify = false, refreshLeads = false
               state.adminAllowedEmails = data.allowedEmails || [];
               state.adminSessionChecked = true;
               state.adminLeadsLoaded = false;
+              state.adminAnalyticsLoaded = false;
               renderAdminView(root, { refreshLeads: true });
             } else {
               errEl.textContent = data.error || 'Google sign-in failed.';
@@ -2318,12 +2451,70 @@ async function renderAdminView(root, { forceVerify = false, refreshLeads = false
     return;
   }
 
-  // Load leads once on initial entry so KPI badges are accurate immediately
-  if (!state.adminLeadsLoaded || refreshLeads) {
-    await refreshAdminLeads();
-  }
+  // Load leads and analytics once on initial entry so KPIs and Analytics are ready immediately
+  const loaders = [];
+  if (!state.adminLeadsLoaded || refreshLeads) loaders.push(refreshAdminLeads());
+  if (!state.adminAnalyticsLoaded || refreshLeads) loaders.push(refreshAdminAnalytics());
+  if (loaders.length) await Promise.all(loaders);
 
   renderAdminShell(root);
+}
+
+function renderAdminAnalyticsTab() {
+  if (!window.MERAnalytics) {
+    return `<div class="admin-panel" style="padding:28px;text-align:center;color:#64748b;">Analytics module is loading…</div>`;
+  }
+  return window.MERAnalytics.renderAnalyticsTab({
+    state,
+    equipment: state.equipment,
+    leads: state.adminLeads,
+    categories: HOMEPAGE_CATEGORIES,
+    analyticsData: state.adminAnalytics,
+    fmtMoney,
+    escapeHtml,
+    normalizeUnitStatus,
+    getCategoryTileImageInfo
+  });
+}
+
+function bindAdminAnalyticsEvents(root) {
+  if (!window.MERAnalytics) return;
+  const rerenderTab = () => {
+    const tabEl = document.getElementById('admin-tab-content');
+    if (tabEl) {
+      tabEl.innerHTML = renderAdminAnalyticsTab();
+      bindAdminAnalyticsEvents(root);
+    } else {
+      renderAdminShell(root);
+    }
+  };
+
+  window.MERAnalytics.bindAnalyticsEvents(root, {
+    state,
+    equipment: state.equipment,
+    leads: state.adminLeads,
+    analyticsData: state.adminAnalytics,
+    normalizeUnitStatus,
+    rerender: rerenderTab,
+    onRangeChange: async (nextRange) => {
+      await refreshAdminAnalytics(nextRange);
+      rerenderTab();
+    },
+    onJumpCategory: (cat) => {
+      state.adminTab = 'inventory';
+      state.adminCategory = cat;
+      state.adminSearch = '';
+      state.adminStatus = '';
+      state.adminPage = 1;
+      renderAdminShell(root);
+      showAdminToast(`Filtered inventory to ${cat}.`);
+    },
+    onJumpTab: (tab) => {
+      state.adminTab = tab;
+      renderAdminShell(root);
+    },
+    showToast: showAdminToast
+  });
 }
 
 function renderAdminShell(root) {
@@ -2347,7 +2538,7 @@ function renderAdminShell(root) {
           <div class="admin-brand">
             <div>
               <h1 class="admin-brand-title">MAINE EQUIPMENT RENTALS — ADMIN PORTAL</h1>
-              <div class="admin-brand-sub">Fleet Inventory, Pricing, Customer Inquiries &amp; Team Access</div>
+              <div class="admin-brand-sub">Fleet Inventory, Analytics, Pricing, Customer Inquiries &amp; Team Access</div>
             </div>
           </div>
           <div class="admin-bar-right">
@@ -2393,11 +2584,11 @@ function renderAdminShell(root) {
             </div>
           </div>
 
-          <div class="admin-kpi-card admin-kpi-card--clickable" data-kpi-action="settings">
-            <span class="admin-kpi-label">Authorized Team</span>
-            <span class="admin-kpi-value">${state.adminAllowedEmails.length}</span>
+          <div class="admin-kpi-card admin-kpi-card--clickable" data-kpi-action="analytics">
+            <span class="admin-kpi-label">Analytics &amp; Sankey</span>
+            <span class="admin-kpi-value">${(state.adminAnalytics && state.adminAnalytics.summary ? state.adminAnalytics.summary.uniqueSessions : 0).toLocaleString('en-US')} <span style="font-size:14px;font-weight:400;color:#64748b;">Sessions</span></span>
             <div class="admin-kpi-meta">
-              <span>Google Sign-In accounts</span>
+              <span>Fleet flow, rates &amp; funnels</span>
             </div>
           </div>
         </div>
@@ -2407,6 +2598,10 @@ function renderAdminShell(root) {
             <button type="button" role="tab" class="admin-tab ${state.adminTab === 'inventory' ? 'active' : ''}" data-admin-tab="inventory">
               Equipment &amp; Rates
               <span class="admin-tab-count">${totalUnits}</span>
+            </button>
+            <button type="button" role="tab" class="admin-tab ${state.adminTab === 'analytics' ? 'active' : ''}" data-admin-tab="analytics">
+              Analytics
+              <span class="admin-tab-count">Sankey</span>
             </button>
             <button type="button" role="tab" class="admin-tab ${state.adminTab === 'tiles' ? 'active' : ''}" data-admin-tab="tiles">
               Homepage Photos
@@ -2428,6 +2623,7 @@ function renderAdminShell(root) {
 
         <div id="admin-tab-content">
           ${state.adminTab === 'inventory' ? renderAdminInventoryTab() : ''}
+          ${state.adminTab === 'analytics' ? renderAdminAnalyticsTab() : ''}
           ${state.adminTab === 'tiles' ? renderAdminTilesTab() : ''}
           ${state.adminTab === 'leads' ? renderAdminLeadsTab() : ''}
           ${state.adminTab === 'settings' ? renderAdminSettingsTab() : ''}
@@ -2437,14 +2633,18 @@ function renderAdminShell(root) {
   `;
 
   document.querySelectorAll('[data-admin-tab]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      state.adminTab = btn.getAttribute('data-admin-tab');
+    btn.addEventListener('click', async () => {
+      const nextTab = btn.getAttribute('data-admin-tab');
+      state.adminTab = nextTab;
+      if (nextTab === 'analytics' && !state.adminAnalyticsLoaded) {
+        await refreshAdminAnalytics();
+      }
       renderAdminShell(root);
     });
   });
 
   document.querySelectorAll('[data-kpi-action]').forEach((card) => {
-    card.addEventListener('click', () => {
+    card.addEventListener('click', async () => {
       const action = card.getAttribute('data-kpi-action');
       if (action === 'inventory-all') {
         state.adminTab = 'inventory';
@@ -2457,6 +2657,9 @@ function renderAdminShell(root) {
       } else if (action === 'leads-new') {
         state.adminTab = 'leads';
         state.adminLeadStatus = newLeadsCount > 0 ? 'New' : '';
+      } else if (action === 'analytics') {
+        state.adminTab = 'analytics';
+        if (!state.adminAnalyticsLoaded) await refreshAdminAnalytics();
       } else if (action === 'settings') {
         state.adminTab = 'settings';
       }
@@ -2474,7 +2677,7 @@ function renderAdminShell(root) {
     refreshBtn.addEventListener('click', async () => {
       refreshBtn.disabled = true;
       refreshBtn.textContent = 'Refreshing...';
-      await Promise.all([loadInitialData(), refreshAdminLeads()]);
+      await Promise.all([loadInitialData(), refreshAdminLeads(), refreshAdminAnalytics()]);
       renderAdminShell(root);
       showAdminToast('Data refreshed from database.');
     });
@@ -2493,6 +2696,8 @@ function renderAdminShell(root) {
       state.adminAllowedEmails = [];
       state.adminLeads = [];
       state.adminLeadsLoaded = false;
+      state.adminAnalytics = null;
+      state.adminAnalyticsLoaded = false;
       state.adminSelectedIds = [];
       if (window.google && window.google.accounts && window.google.accounts.id) {
         window.google.accounts.id.disableAutoSelect();
@@ -2502,6 +2707,7 @@ function renderAdminShell(root) {
   }
 
   if (state.adminTab === 'inventory') bindAdminInventoryEvents(root);
+  if (state.adminTab === 'analytics') bindAdminAnalyticsEvents(root);
   if (state.adminTab === 'tiles') bindAdminTilesEvents(root);
   if (state.adminTab === 'leads') bindAdminLeadsEvents(root);
   if (state.adminTab === 'settings') bindAdminSettingsEvents(root);
@@ -3964,8 +4170,22 @@ document.addEventListener('DOMContentLoaded', async () => {
   const eqClose = document.getElementById('admin-eq-modal-close');
   if (eqClose) eqClose.addEventListener('click', () => document.getElementById('admin-eq-modal').close());
 
-  // Intercept internal SPA links
+  // Intercept internal SPA links & track outbound phone / PDF clicks
   document.body.addEventListener('click', (e) => {
+    const telLink = e.target.closest('a[href^="tel:"]');
+    if (telLink) {
+      const href = telLink.getAttribute('href') || '';
+      const branchLabel = href.includes('6050320') ? 'Hermon (207.605.0320)' : 'Manchester (207.621.2160)';
+      trackAnalyticsEvent('phone_click', { label: branchLabel, useBeacon: true });
+      return;
+    }
+
+    const pdfLink = e.target.closest('a[href$=".pdf"], a[href*=".pdf?"]');
+    if (pdfLink) {
+      trackAnalyticsEvent('price_sheet_click', { label: 'Price Sheet PDF', useBeacon: true });
+      return;
+    }
+
     const link = e.target.closest('a[data-nav]');
     if (link) {
       e.preventDefault();

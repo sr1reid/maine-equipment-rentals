@@ -58,6 +58,312 @@ function normalizeEquipmentStatus(raw) {
   return ALLOWED_EQUIPMENT_STATUSES.has(cleaned) ? cleaned : 'Available';
 }
 
+const ALLOWED_ANALYTICS_EVENTS = new Set([
+  'pageview',
+  'category_click',
+  'unit_view',
+  'search',
+  'phone_click',
+  'price_sheet_click',
+  'lead_open',
+  'lead_submit',
+  'brand_click'
+]);
+const ALLOWED_REFERRER_SOURCES = new Set([
+  'Direct',
+  'Google',
+  'Facebook',
+  'Instagram',
+  'Bing/Yahoo',
+  'SR1 Companies',
+  'Referral'
+]);
+const ALLOWED_DEVICE_TYPES = new Set(['Desktop', 'Mobile', 'Tablet']);
+
+async function ensureAnalyticsTable(db) {
+  await db
+    .prepare(`
+      CREATE TABLE IF NOT EXISTS analytics_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_id TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        path TEXT,
+        category TEXT,
+        equipment_id INTEGER,
+        equipment_title TEXT,
+        label TEXT,
+        referrer_source TEXT DEFAULT 'Direct',
+        device_type TEXT DEFAULT 'Desktop',
+        created_at TEXT DEFAULT (datetime('now'))
+      )
+    `)
+    .run();
+}
+
+function classifyLandingBucket(path) {
+  const p = String(path || '/').toLowerCase();
+  if (p === '/' || p === '') return 'Homepage';
+  if (p.startsWith('/inventory/')) return 'Equipment Detail';
+  if (p.startsWith('/inventory')) return 'Inventory Catalog';
+  if (p.startsWith('/price-sheet')) return 'Price Sheet';
+  if (p.startsWith('/locations')) return 'Locations & Hours';
+  if (p.startsWith('/contact') || p.startsWith('/reserve') || p.startsWith('/about')) return 'Contact & Info';
+  return 'Other Pages';
+}
+
+function buildAnalyticsPayload(events, range) {
+  const summary = {
+    totalEvents: events.length,
+    pageviews: 0,
+    uniqueSessions: 0,
+    unitViews: 0,
+    categoryClicks: 0,
+    searches: 0,
+    phoneClicks: 0,
+    manchesterCalls: 0,
+    hermonCalls: 0,
+    priceSheetClicks: 0,
+    leadOpens: 0,
+    leadSubmits: 0,
+    brandClicks: 0,
+    highIntentActions: 0
+  };
+
+  const sessionMap = new Map();
+  const dailyMap = new Map();
+  const catClicks = new Map();
+  const unitViews = new Map();
+  const searchCounts = new Map();
+  const pageViews = new Map();
+  const referrerSessions = new Map();
+  const deviceSessions = new Map();
+
+  // Build continuous daily axis
+  const rangeDays = range === '7d' ? 7 : range === '90d' ? 90 : range === 'all' ? 30 : 30;
+  const todayUtc = new Date();
+  todayUtc.setUTCHours(0, 0, 0, 0);
+  for (let i = rangeDays - 1; i >= 0; i--) {
+    const d = new Date(todayUtc.getTime() - i * 86400000);
+    const iso = d.toISOString().slice(0, 10);
+    dailyMap.set(iso, { date: iso, pageviews: 0, sessions: new Set(), actions: 0 });
+  }
+
+  for (const ev of events) {
+    const sid = ev.session_id || 'anon';
+    const dayKey = String(ev.created_at || '').slice(0, 10);
+    if (dayKey) {
+      if (!dailyMap.has(dayKey) && range === 'all') {
+        dailyMap.set(dayKey, { date: dayKey, pageviews: 0, sessions: new Set(), actions: 0 });
+      }
+      const bucket = dailyMap.get(dayKey);
+      if (bucket) {
+        bucket.sessions.add(sid);
+        if (ev.event_type === 'pageview') bucket.pageviews += 1;
+        if (
+          ev.event_type === 'unit_view' ||
+          ev.event_type === 'phone_click' ||
+          ev.event_type === 'price_sheet_click' ||
+          ev.event_type === 'lead_open' ||
+          ev.event_type === 'lead_submit'
+        ) {
+          bucket.actions += 1;
+        }
+      }
+    }
+
+    let sess = sessionMap.get(sid);
+    if (!sess) {
+      sess = {
+        source: ALLOWED_REFERRER_SOURCES.has(ev.referrer_source) ? ev.referrer_source : 'Direct',
+        device: ALLOWED_DEVICE_TYPES.has(ev.device_type) ? ev.device_type : 'Desktop',
+        landing: null,
+        category: null,
+        outcomeRank: 0,
+        outcome: 'Catalog Browse'
+      };
+      sessionMap.set(sid, sess);
+      referrerSessions.set(sess.source, (referrerSessions.get(sess.source) || 0) + 1);
+      deviceSessions.set(sess.device, (deviceSessions.get(sess.device) || 0) + 1);
+    }
+
+    if (!sess.landing && ev.path) {
+      sess.landing = classifyLandingBucket(ev.path);
+    }
+    if (!sess.category && ev.category) {
+      sess.category = ev.category;
+    }
+
+    const promoteOutcome = (rank, label) => {
+      if (rank > sess.outcomeRank) {
+        sess.outcomeRank = rank;
+        sess.outcome = label;
+      }
+    };
+
+    switch (ev.event_type) {
+      case 'pageview': {
+        summary.pageviews += 1;
+        const normPath = (ev.path || '/').split('?')[0] || '/';
+        pageViews.set(normPath, (pageViews.get(normPath) || 0) + 1);
+        break;
+      }
+      case 'category_click': {
+        summary.categoryClicks += 1;
+        if (ev.category) {
+          catClicks.set(ev.category, (catClicks.get(ev.category) || 0) + 1);
+          if (!sess.category) sess.category = ev.category;
+        }
+        break;
+      }
+      case 'unit_view': {
+        summary.unitViews += 1;
+        summary.highIntentActions += 1;
+        promoteOutcome(1, 'Unit Deep Dive');
+        if (ev.equipment_id) {
+          const prev = unitViews.get(ev.equipment_id) || {
+            equipment_id: ev.equipment_id,
+            title: ev.equipment_title || `Unit #${ev.equipment_id}`,
+            category: ev.category || 'Equipment',
+            views: 0
+          };
+          prev.views += 1;
+          unitViews.set(ev.equipment_id, prev);
+        }
+        if (ev.category) sess.category = ev.category;
+        break;
+      }
+      case 'search': {
+        summary.searches += 1;
+        const term = cleanSingleLine(ev.label || '', 80).toLowerCase();
+        if (term) searchCounts.set(term, (searchCounts.get(term) || 0) + 1);
+        break;
+      }
+      case 'brand_click': {
+        summary.brandClicks += 1;
+        break;
+      }
+      case 'price_sheet_click': {
+        summary.priceSheetClicks += 1;
+        summary.highIntentActions += 1;
+        promoteOutcome(2, 'Price Sheet PDF');
+        break;
+      }
+      case 'phone_click': {
+        summary.phoneClicks += 1;
+        summary.highIntentActions += 1;
+        const lbl = String(ev.label || '').toLowerCase();
+        if (lbl.includes('hermon') || lbl.includes('605')) {
+          summary.hermonCalls += 1;
+        } else {
+          summary.manchesterCalls += 1;
+        }
+        promoteOutcome(4, 'Phone Call Click');
+        break;
+      }
+      case 'lead_open': {
+        summary.leadOpens += 1;
+        summary.highIntentActions += 1;
+        promoteOutcome(3, 'Availability Form');
+        break;
+      }
+      case 'lead_submit': {
+        summary.leadSubmits += 1;
+        summary.highIntentActions += 1;
+        promoteOutcome(5, 'Lead Submitted');
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  summary.uniqueSessions = sessionMap.size;
+
+  // Build 4-stage visitor journey Sankey links from real sessions
+  const catSessionCounts = new Map();
+  for (const s of sessionMap.values()) {
+    const c = s.category || 'General Browse';
+    catSessionCounts.set(c, (catSessionCounts.get(c) || 0) + 1);
+  }
+  const topFocusCats = new Set(
+    Array.from(catSessionCounts.entries())
+      .filter(([k]) => k !== 'General Browse')
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 6)
+      .map(([k]) => k)
+  );
+
+  const flow01 = new Map();
+  const flow12 = new Map();
+  const flow23 = new Map();
+  const bump = (map, a, b) => {
+    const key = `${a}|||${b}`;
+    map.set(key, (map.get(key) || 0) + 1);
+  };
+
+  for (const s of sessionMap.values()) {
+    const src = s.source;
+    const land = s.landing || 'Homepage';
+    const focus = !s.category ? 'General Browse' : (topFocusCats.has(s.category) ? s.category : 'Other Equipment');
+    const out = s.outcome;
+    bump(flow01, src, land);
+    bump(flow12, land, focus);
+    bump(flow23, focus, out);
+  }
+
+  const toLinks = (map, srcPrefix, tgtPrefix) =>
+    Array.from(map.entries()).map(([k, value]) => {
+      const [a, b] = k.split('|||');
+      return { source: `${srcPrefix}:${a}`, target: `${tgtPrefix}:${b}`, sourceLabel: a, targetLabel: b, value };
+    });
+
+  const dailySeries = Array.from(dailyMap.values())
+    .sort((a, b) => a.date.localeCompare(b.date))
+    .slice(-90)
+    .map((d) => ({
+      date: d.date,
+      pageviews: d.pageviews,
+      sessions: d.sessions.size,
+      actions: d.actions
+    }));
+
+  return {
+    range,
+    generatedAt: new Date().toISOString(),
+    summary,
+    dailySeries,
+    referrers: Array.from(referrerSessions.entries())
+      .map(([source, sessions]) => ({ source, sessions }))
+      .sort((a, b) => b.sessions - a.sessions),
+    devices: Array.from(deviceSessions.entries())
+      .map(([device, sessions]) => ({ device, sessions }))
+      .sort((a, b) => b.sessions - a.sessions),
+    topCategories: Array.from(catClicks.entries())
+      .map(([category, clicks]) => ({ category, clicks }))
+      .sort((a, b) => b.clicks - a.clicks)
+      .slice(0, 12),
+    topUnits: Array.from(unitViews.values())
+      .sort((a, b) => b.views - a.views)
+      .slice(0, 12),
+    topSearches: Array.from(searchCounts.entries())
+      .map(([query, count]) => ({ query, count }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 12),
+    topPages: Array.from(pageViews.entries())
+      .map(([path, views]) => ({ path, views }))
+      .sort((a, b) => b.views - a.views)
+      .slice(0, 12),
+    journeySankey: {
+      sessions: sessionMap.size,
+      links: [
+        ...toLinks(flow01, 'src', 'land'),
+        ...toLinks(flow12, 'land', 'focus'),
+        ...toLinks(flow23, 'focus', 'out')
+      ]
+    }
+  };
+}
+
 const ALLOWED_RESUME_PREFIXES = [
   'data:application/pdf;base64,',
   'data:application/msword;base64,',
@@ -620,6 +926,68 @@ export async function onRequest(context) {
           'Cache-Control': 'public, max-age=31536000, immutable'
         }
       });
+    }
+
+    // POST /api/analytics/event (lightweight first-party telemetry, rate-limited & allowlisted)
+    if (route === 'analytics/event' && method === 'POST') {
+      const origin = request.headers.get('Origin') || '';
+      if (origin && !isTrustedOrigin(origin, request.url)) {
+        return jsonResponse(request, { error: 'Forbidden origin.' }, 403, { noStore: true });
+      }
+
+      const limit = await checkRateLimit(db, request, 'analytics', 150, 300);
+      if (!limit.allowed) {
+        return jsonResponse(request, { ok: false }, 429, { noStore: true });
+      }
+
+      const parsed = await readJsonBody(request, 4096);
+      if (parsed.error) {
+        return jsonResponse(request, { error: parsed.error }, parsed.status, { noStore: true });
+      }
+      const b = parsed.data;
+      const eventType = cleanSingleLine(b.event_type || '', 40).toLowerCase();
+      if (!ALLOWED_ANALYTICS_EVENTS.has(eventType)) {
+        return jsonResponse(request, { error: 'Invalid event type.' }, 400, { noStore: true });
+      }
+
+      const path = cleanSingleLine(b.path || '/', 160);
+      if (path.toLowerCase().startsWith('/admin')) {
+        return jsonResponse(request, { ok: true, ignored: true }, 200, { noStore: true });
+      }
+
+      const rawSid = cleanSingleLine(b.session_id || '', 48).replace(/[^A-Za-z0-9_-]/g, '');
+      const sessionId = rawSid || 'anon';
+      const category = cleanSingleLine(b.category || '', 100) || null;
+      const equipmentId = parsePositiveInt(b.equipment_id);
+      const equipmentTitle = cleanSingleLine(b.equipment_title || '', 160) || null;
+      const label = cleanSingleLine(b.label || '', 120) || null;
+      const rawSource = cleanSingleLine(b.referrer_source || 'Direct', 40);
+      const referrerSource = ALLOWED_REFERRER_SOURCES.has(rawSource) ? rawSource : 'Direct';
+      const rawDevice = cleanSingleLine(b.device_type || 'Desktop', 20);
+      const deviceType = ALLOWED_DEVICE_TYPES.has(rawDevice) ? rawDevice : 'Desktop';
+
+      await ensureAnalyticsTable(db);
+      await db
+        .prepare(`
+          INSERT INTO analytics_events (
+            session_id, event_type, path, category, equipment_id,
+            equipment_title, label, referrer_source, device_type
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `)
+        .bind(
+          sessionId,
+          eventType,
+          path,
+          category,
+          equipmentId,
+          equipmentTitle,
+          label,
+          referrerSource,
+          deviceType
+        )
+        .run();
+
+      return jsonResponse(request, { ok: true }, 200, { noStore: true });
     }
 
     // POST /api/leads (rate-limited + validated + honeypot)
@@ -1300,6 +1668,41 @@ export async function onRequest(context) {
           await db.prepare('DELETE FROM category_images WHERE category_id = ?').bind(catId).run();
           return jsonResponse(request, { ok: true, id: catId }, 200, { noStore: true });
         }
+      }
+
+      // GET /api/admin/analytics?range=7d|30d|90d|all
+      if (route === 'admin/analytics' && method === 'GET') {
+        await ensureAnalyticsTable(db);
+        const urlObj = new URL(request.url);
+        const rawRange = (urlObj.searchParams.get('range') || '30d').toLowerCase();
+        const range = ['7d', '30d', '90d', 'all'].includes(rawRange) ? rawRange : '30d';
+
+        let stmt;
+        if (range === 'all') {
+          stmt = db.prepare(`
+            SELECT session_id, event_type, path, category, equipment_id,
+                   equipment_title, label, referrer_source, device_type, created_at
+            FROM analytics_events
+            ORDER BY id ASC
+            LIMIT 15000
+          `);
+        } else {
+          const offset = range === '7d' ? '-7 days' : range === '90d' ? '-90 days' : '-30 days';
+          stmt = db
+            .prepare(`
+              SELECT session_id, event_type, path, category, equipment_id,
+                     equipment_title, label, referrer_source, device_type, created_at
+              FROM analytics_events
+              WHERE created_at >= datetime('now', ?)
+              ORDER BY id ASC
+              LIMIT 15000
+            `)
+            .bind(offset);
+        }
+
+        const { results } = await stmt.all();
+        const analytics = buildAnalyticsPayload(results || [], range);
+        return jsonResponse(request, { ok: true, analytics }, 200, { noStore: true });
       }
 
       // POST /api/admin/regenerate-pdf

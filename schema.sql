@@ -98,4 +98,24 @@ CREATE TABLE category_images (
   updated_at TEXT DEFAULT (datetime('now'))
 );
 
+DROP TABLE IF EXISTS analytics_events;
+CREATE TABLE analytics_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id TEXT NOT NULL,
+  event_type TEXT NOT NULL,
+  path TEXT,
+  category TEXT,
+  equipment_id INTEGER,
+  equipment_title TEXT,
+  label TEXT,
+  referrer_source TEXT DEFAULT 'Direct',
+  device_type TEXT DEFAULT 'Desktop',
+  created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE INDEX idx_analytics_created_at ON analytics_events(created_at);
+CREATE INDEX idx_analytics_event_type ON analytics_events(event_type);
+CREATE INDEX idx_analytics_session_id ON analytics_events(session_id);
+
+
 
