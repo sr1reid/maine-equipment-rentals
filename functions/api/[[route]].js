@@ -148,9 +148,9 @@ function isValidEmail(email) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) && email.length <= 254;
 }
 
-function sanitizeImageUrl(raw) {
+function sanitizeImageUrl(raw, fallback = '/images/categories/cta1.svg') {
   const val = cleanStr(raw, 500);
-  if (!val) return '/images/categories/cta1.svg';
+  if (!val) return fallback;
   if (val.startsWith('/') && !val.startsWith('//')) return val;
   try {
     const u = new URL(val);
@@ -160,7 +160,7 @@ function sanitizeImageUrl(raw) {
   } catch {
     // fall through
   }
-  return '/images/categories/cta1.svg';
+  return fallback;
 }
 
 function sanitizeFilename(raw) {
@@ -552,6 +552,74 @@ export async function onRequest(context) {
         settings[row.key] = row.value;
       }
       return jsonResponse(request, { settings });
+    }
+
+    // GET /api/category-images (public map of custom homepage category button photos)
+    if (route === 'category-images' && method === 'GET') {
+      await db
+        .prepare(`
+          CREATE TABLE IF NOT EXISTS category_images (
+            category_id INTEGER PRIMARY KEY,
+            content_type TEXT NOT NULL,
+            image_data TEXT NOT NULL,
+            updated_at TEXT DEFAULT (datetime('now'))
+          )
+        `)
+        .run();
+      const { results } = await db
+        .prepare('SELECT category_id, content_type, image_data, updated_at FROM category_images')
+        .all();
+      const images = {};
+      for (const row of results || []) {
+        const version = encodeURIComponent(row.updated_at || '1');
+        if (row.content_type === 'url') {
+          images[String(row.category_id)] = {
+            url: row.image_data,
+            source: 'url',
+            updated_at: row.updated_at
+          };
+        } else {
+          images[String(row.category_id)] = {
+            url: `/api/category-image/${row.category_id}?v=${version}`,
+            source: 'upload',
+            updated_at: row.updated_at
+          };
+        }
+      }
+      return jsonResponse(request, { images });
+    }
+
+    // GET /api/category-image/:id (serves uploaded category photo binary)
+    if (routeParts[0] === 'category-image' && routeParts[1] && method === 'GET') {
+      const catId = parsePositiveInt(routeParts[1]);
+      if (!catId || catId > 50) {
+        return jsonResponse(request, { error: 'Invalid category ID.' }, 400);
+      }
+      const row = await db
+        .prepare('SELECT content_type, image_data FROM category_images WHERE category_id = ?')
+        .bind(catId)
+        .first();
+      if (!row) {
+        return jsonResponse(request, { error: 'Category image not found.' }, 404);
+      }
+      if (row.content_type === 'url') {
+        return Response.redirect(sanitizeImageUrl(row.image_data), 302);
+      }
+      const allowedMimes = new Set(['image/jpeg', 'image/png', 'image/webp']);
+      const mime = allowedMimes.has(row.content_type) ? row.content_type : 'image/jpeg';
+      const binary = atob(row.image_data);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      return new Response(bytes, {
+        status: 200,
+        headers: {
+          'Content-Type': mime,
+          'X-Content-Type-Options': 'nosniff',
+          'Cache-Control': 'public, max-age=31536000, immutable'
+        }
+      });
     }
 
     // POST /api/leads (rate-limited + validated + honeypot)
@@ -1113,6 +1181,125 @@ export async function onRequest(context) {
         }
         const allowedEmails = await getAllowedAdminEmails(db);
         return jsonResponse(request, { ok: true, allowedEmails }, 200, { noStore: true });
+      }
+
+      // PUT or DELETE /api/admin/category-images/:id
+      if (routeParts[0] === 'admin' && routeParts[1] === 'category-images' && routeParts[2]) {
+        const catId = parsePositiveInt(routeParts[2]);
+        if (!catId || catId > 50) {
+          return jsonResponse(request, { error: 'Invalid category ID.' }, 400, { noStore: true });
+        }
+
+        await db
+          .prepare(`
+            CREATE TABLE IF NOT EXISTS category_images (
+              category_id INTEGER PRIMARY KEY,
+              content_type TEXT NOT NULL,
+              image_data TEXT NOT NULL,
+              updated_at TEXT DEFAULT (datetime('now'))
+            )
+          `)
+          .run();
+
+        if (method === 'PUT') {
+          const parsed = await readJsonBody(request, 1.5 * 1024 * 1024);
+          if (parsed.error) {
+            return jsonResponse(request, { error: parsed.error }, parsed.status, { noStore: true });
+          }
+          const b = parsed.data;
+          const nowTs = String(Date.now());
+
+          if (b.image_data) {
+            const rawData = String(b.image_data).trim();
+            const match = rawData.match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/);
+            if (!match) {
+              return jsonResponse(
+                request,
+                { error: 'Please upload a valid JPG, PNG, or WebP image.' },
+                400,
+                { noStore: true }
+              );
+            }
+            const mime = match[1];
+            const b64 = match[2].replace(/\s+/g, '');
+            if (b64.length > 950 * 1024) {
+              return jsonResponse(
+                request,
+                { error: 'Image is too large after compression. Please choose a smaller photo.' },
+                400,
+                { noStore: true }
+              );
+            }
+            await db
+              .prepare(`
+                INSERT INTO category_images (category_id, content_type, image_data, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(category_id) DO UPDATE SET
+                  content_type = excluded.content_type,
+                  image_data = excluded.image_data,
+                  updated_at = excluded.updated_at
+              `)
+              .bind(catId, mime, b64, nowTs)
+              .run();
+
+            return jsonResponse(
+              request,
+              {
+                ok: true,
+                id: catId,
+                url: `/api/category-image/${catId}?v=${encodeURIComponent(nowTs)}`,
+                source: 'upload',
+                updated_at: nowTs
+              },
+              200,
+              { noStore: true }
+            );
+          }
+
+          if (b.image_url) {
+            const rawUrl = cleanStr(b.image_url, 500);
+            const safeUrl = sanitizeImageUrl(rawUrl, '');
+            if (!safeUrl) {
+              return jsonResponse(
+                request,
+                { error: 'Please provide a valid https:// or /images/... photo URL.' },
+                400,
+                { noStore: true }
+              );
+            }
+            await db
+              .prepare(`
+                INSERT INTO category_images (category_id, content_type, image_data, updated_at)
+                VALUES (?, 'url', ?, ?)
+                ON CONFLICT(category_id) DO UPDATE SET
+                  content_type = 'url',
+                  image_data = excluded.image_data,
+                  updated_at = excluded.updated_at
+              `)
+              .bind(catId, safeUrl, nowTs)
+              .run();
+
+            return jsonResponse(
+              request,
+              {
+                ok: true,
+                id: catId,
+                url: safeUrl,
+                source: 'url',
+                updated_at: nowTs
+              },
+              200,
+              { noStore: true }
+            );
+          }
+
+          return jsonResponse(request, { error: 'Please upload an image or provide an image URL.' }, 400, { noStore: true });
+        }
+
+        if (method === 'DELETE') {
+          await db.prepare('DELETE FROM category_images WHERE category_id = ?').bind(catId).run();
+          return jsonResponse(request, { ok: true, id: catId }, 200, { noStore: true });
+        }
       }
 
       // POST /api/admin/regenerate-pdf

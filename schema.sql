@@ -90,3 +90,12 @@ CREATE TABLE rate_limits (
   reset_at INTEGER NOT NULL
 );
 
+DROP TABLE IF EXISTS category_images;
+CREATE TABLE category_images (
+  category_id INTEGER PRIMARY KEY,
+  content_type TEXT NOT NULL,
+  image_data TEXT NOT NULL,
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+
+

@@ -61,6 +61,7 @@ const BRAND_PARTNERS = [
 const state = {
   equipment: [],
   settings: {},
+  categoryImages: {},
   filters: {
     q: '',
     category: '',
@@ -90,7 +91,9 @@ const state = {
   adminLeadSearch: '',
   adminLeadStatus: '',
   adminLeadType: '',
-  adminLeadBranch: ''
+  adminLeadBranch: '',
+  adminTileSearch: '',
+  adminTileFilter: ''
 };
 
 // Format currency helper
@@ -148,12 +151,40 @@ function adminFetch(url, options = {}) {
   });
 }
 
+function getCategoryTileImageInfo(cat) {
+  const override = state.categoryImages && state.categoryImages[String(cat.id)];
+  const fallbackSvg = `/images/categories/cta${cat.id}.svg`;
+  if (override && override.url) {
+    return {
+      primaryUrl: sanitizeUrl(override.url, fallbackSvg),
+      fallbackUrl: fallbackSvg,
+      isCustom: true,
+      source: override.source || 'upload'
+    };
+  }
+  if (cat.image) {
+    return {
+      primaryUrl: sanitizeUrl(cat.image, fallbackSvg),
+      fallbackUrl: fallbackSvg,
+      isCustom: false,
+      source: 'built-in'
+    };
+  }
+  return {
+    primaryUrl: `https://www.maineequipmentrentals.com/images/maineequipmentrentals-bg-cta${cat.id}.jpg`,
+    fallbackUrl: fallbackSvg,
+    isCustom: false,
+    source: 'default'
+  };
+}
+
 // Fetch initial data from API
 async function loadInitialData() {
   try {
-    const [eqRes, setRes] = await Promise.all([
+    const [eqRes, setRes, imgRes] = await Promise.all([
       fetch('/api/equipment'),
-      fetch('/api/settings')
+      fetch('/api/settings'),
+      fetch('/api/category-images')
     ]);
     if (eqRes.ok) {
       const data = await eqRes.json();
@@ -162,6 +193,10 @@ async function loadInitialData() {
     if (setRes.ok) {
       const sData = await setRes.json();
       state.settings = sData.settings || {};
+    }
+    if (imgRes.ok) {
+      const iData = await imgRes.json();
+      state.categoryImages = iData.images || {};
     }
   } catch (err) {
     console.error('Error loading initial data:', err);
@@ -341,11 +376,10 @@ function renderView(route) {
 // 1. HOME VIEW
 function renderHomeView() {
   const tilesHtml = HOMEPAGE_CATEGORIES.map((cat) => {
-    const primaryUrl = cat.image || `https://www.maineequipmentrentals.com/images/maineequipmentrentals-bg-cta${cat.id}.jpg`;
-    const localUrl = `/images/categories/cta${cat.id}.svg`;
+    const info = getCategoryTileImageInfo(cat);
     return `
       <li class="cta-tile" data-category="${escapeHtml(cat.filter)}" role="button" tabindex="0" title="${escapeHtml(cat.label)} for rent in Manchester and Hermon, ME">
-        <div class="cta-tile-bg" style="background-image: url('${primaryUrl}'), url('${localUrl}');"></div>
+        <div class="cta-tile-bg" style="background-image: url('${escapeHtml(info.primaryUrl)}'), url('${escapeHtml(info.fallbackUrl)}');"></div>
         <div class="cta-tile-text">
           <span class="cta-first-line">Browse</span>
           <span class="cta-second-line">${escapeHtml(cat.label)}</span>
@@ -2374,6 +2408,10 @@ function renderAdminShell(root) {
               Equipment &amp; Rates
               <span class="admin-tab-count">${totalUnits}</span>
             </button>
+            <button type="button" role="tab" class="admin-tab ${state.adminTab === 'tiles' ? 'active' : ''}" data-admin-tab="tiles">
+              Homepage Photos
+              <span class="admin-tab-count">${HOMEPAGE_CATEGORIES.length}</span>
+            </button>
             <button type="button" role="tab" class="admin-tab ${state.adminTab === 'leads' ? 'active' : ''}" data-admin-tab="leads">
               Leads &amp; Inquiries
               <span class="admin-tab-count ${newLeadsCount ? 'admin-tab-count--alert' : ''}">${newLeadsCount ? `${newLeadsCount} New` : totalLeadsCount}</span>
@@ -2390,6 +2428,7 @@ function renderAdminShell(root) {
 
         <div id="admin-tab-content">
           ${state.adminTab === 'inventory' ? renderAdminInventoryTab() : ''}
+          ${state.adminTab === 'tiles' ? renderAdminTilesTab() : ''}
           ${state.adminTab === 'leads' ? renderAdminLeadsTab() : ''}
           ${state.adminTab === 'settings' ? renderAdminSettingsTab() : ''}
         </div>
@@ -2463,8 +2502,351 @@ function renderAdminShell(root) {
   }
 
   if (state.adminTab === 'inventory') bindAdminInventoryEvents(root);
+  if (state.adminTab === 'tiles') bindAdminTilesEvents(root);
   if (state.adminTab === 'leads') bindAdminLeadsEvents(root);
   if (state.adminTab === 'settings') bindAdminSettingsEvents(root);
+}
+
+function compressImageFileToDataUrl(file, maxWidth = 960, quality = 0.84) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read selected file.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Unsupported or corrupted image file.'));
+      img.onload = () => {
+        const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, w, h);
+        let dataUrl = canvas.toDataURL('image/jpeg', quality);
+        if (dataUrl.length > 900 * 1024) {
+          dataUrl = canvas.toDataURL('image/jpeg', 0.68);
+        }
+        resolve(dataUrl);
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function renderAdminTilesTab() {
+  const q = (state.adminTileSearch || '').trim().toLowerCase();
+  const filterMode = state.adminTileFilter || '';
+  const customCount = HOMEPAGE_CATEGORIES.filter((c) => getCategoryTileImageInfo(c).isCustom).length;
+
+  const list = HOMEPAGE_CATEGORIES.filter((cat) => {
+    const info = getCategoryTileImageInfo(cat);
+    if (q && !cat.label.toLowerCase().includes(q) && !String(cat.id).includes(q)) return false;
+    if (filterMode === 'custom' && !info.isCustom) return false;
+    if (filterMode === 'default' && info.isCustom) return false;
+    return true;
+  });
+
+  return `
+    <div class="admin-panel">
+      <div class="admin-toolbar">
+        <div class="admin-toolbar-row">
+          <div class="admin-filter-group">
+            <input
+              type="search"
+              id="admin-tile-search"
+              class="admin-search-input"
+              placeholder="Search homepage unit type buttons..."
+              value="${escapeHtml(state.adminTileSearch)}"
+            />
+            <select id="admin-tile-filter" class="admin-select" aria-label="Filter homepage tiles">
+              <option value="">All Buttons (${HOMEPAGE_CATEGORIES.length})</option>
+              <option value="custom" ${filterMode === 'custom' ? 'selected' : ''}>Custom Uploaded (${customCount})</option>
+              <option value="default" ${filterMode === 'default' ? 'selected' : ''}>Default Photo (${HOMEPAGE_CATEGORIES.length - customCount})</option>
+            </select>
+          </div>
+          <div style="font-size:13px;color:#475569;">
+            Upload any photo from your computer/phone or pick from your fleet — updates live on the homepage immediately.
+          </div>
+        </div>
+      </div>
+
+      <input type="file" id="admin-tile-file-input" accept="image/jpeg,image/png,image/webp" style="display:none;" />
+
+      <div class="admin-tiles-grid">
+        ${list.length === 0 ? `
+          <div style="grid-column:1/-1;text-align:center;padding:36px;color:#64748b;">
+            No homepage category buttons match "${escapeHtml(state.adminTileSearch)}".
+          </div>
+        ` : list.map((cat) => {
+          const info = getCategoryTileImageInfo(cat);
+          return `
+            <div class="admin-tile-card" data-tile-card-id="${cat.id}">
+              <div class="admin-tile-preview" style="background-image: url('${escapeHtml(info.primaryUrl)}'), url('${escapeHtml(info.fallbackUrl)}');">
+                <span class="admin-tile-badge ${info.isCustom ? 'admin-tile-badge--custom' : 'admin-tile-badge--default'}">
+                  ${info.isCustom ? 'Custom' : 'Default'}
+                </span>
+                <span class="admin-tile-num">#${cat.id}</span>
+                <div class="admin-tile-caption">
+                  <small>Browse</small>
+                  <strong>${escapeHtml(cat.label)}</strong>
+                </div>
+              </div>
+              <div class="admin-tile-actions">
+                <button type="button" class="admin-btn admin-btn--primary admin-btn--sm" data-tile-upload="${cat.id}">
+                  Upload Photo
+                </button>
+                <button type="button" class="admin-btn admin-btn--dark admin-btn--sm" data-tile-pick="${cat.id}">
+                  Fleet / URL
+                </button>
+                ${info.isCustom ? `
+                  <button type="button" class="admin-btn admin-btn--danger admin-btn--sm" data-tile-reset="${cat.id}" title="Reset to default photo" style="flex:0 0 auto;">
+                    ↺
+                  </button>
+                ` : ''}
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    </div>
+  `;
+}
+
+function bindAdminTilesEvents(root) {
+  const rerenderTiles = (focusId = null) => {
+    const tabEl = document.getElementById('admin-tab-content');
+    if (tabEl) {
+      tabEl.innerHTML = renderAdminTilesTab();
+      bindAdminTilesEvents(root);
+      if (focusId) {
+        const el = document.getElementById(focusId);
+        if (el) {
+          el.focus();
+          if (el.setSelectionRange) el.setSelectionRange(el.value.length, el.value.length);
+        }
+      }
+    }
+  };
+
+  const searchEl = document.getElementById('admin-tile-search');
+  if (searchEl) {
+    searchEl.addEventListener('input', (e) => {
+      state.adminTileSearch = e.target.value;
+      rerenderTiles('admin-tile-search');
+    });
+  }
+
+  const filterEl = document.getElementById('admin-tile-filter');
+  if (filterEl) {
+    filterEl.addEventListener('change', (e) => {
+      state.adminTileFilter = e.target.value;
+      rerenderTiles();
+    });
+  }
+
+  let pendingUploadCatId = null;
+  const fileInput = document.getElementById('admin-tile-file-input');
+
+  document.querySelectorAll('[data-tile-upload]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      pendingUploadCatId = Number(btn.getAttribute('data-tile-upload'));
+      if (fileInput) {
+        fileInput.value = '';
+        fileInput.click();
+      }
+    });
+  });
+
+  if (fileInput) {
+    fileInput.addEventListener('change', async () => {
+      if (!pendingUploadCatId || !fileInput.files || !fileInput.files[0]) return;
+      const catId = pendingUploadCatId;
+      const cat = HOMEPAGE_CATEGORIES.find((c) => c.id === catId);
+      const uploadBtn = document.querySelector(`[data-tile-upload="${catId}"]`);
+      if (uploadBtn) {
+        uploadBtn.disabled = true;
+        uploadBtn.textContent = 'Uploading...';
+      }
+      try {
+        const dataUrl = await compressImageFileToDataUrl(fileInput.files[0], 960, 0.84);
+        const res = await adminFetch(`/api/admin/category-images/${catId}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ image_data: dataUrl })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.ok) {
+          state.categoryImages[String(catId)] = {
+            url: data.url,
+            source: data.source || 'upload',
+            updated_at: data.updated_at
+          };
+          rerenderTiles();
+          showAdminToast(`Updated "${cat ? cat.label : `#${catId}`}" homepage photo!`);
+        } else {
+          showAdminToast(data.error || 'Failed to upload photo.', true);
+          rerenderTiles();
+        }
+      } catch (err) {
+        showAdminToast(err.message || 'Could not process image.', true);
+        rerenderTiles();
+      }
+    });
+  }
+
+  document.querySelectorAll('[data-tile-pick]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const catId = Number(btn.getAttribute('data-tile-pick'));
+      const cat = HOMEPAGE_CATEGORIES.find((c) => c.id === catId);
+      if (cat) openAdminTileModal(cat, root, rerenderTiles);
+    });
+  });
+
+  document.querySelectorAll('[data-tile-reset]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const catId = Number(btn.getAttribute('data-tile-reset'));
+      const cat = HOMEPAGE_CATEGORIES.find((c) => c.id === catId);
+      if (!confirm(`Reset "${cat ? cat.label : `#${catId}`}" back to its default photo?`)) return;
+      const res = await adminFetch(`/api/admin/category-images/${catId}`, { method: 'DELETE' });
+      if (res.ok) {
+        delete state.categoryImages[String(catId)];
+        rerenderTiles();
+        showAdminToast(`Reset "${cat ? cat.label : `#${catId}`}" to default photo.`);
+      } else {
+        showAdminToast('Failed to reset photo.', true);
+      }
+    });
+  });
+}
+
+function openAdminTileModal(cat, root, onSaved) {
+  const dialog = document.getElementById('admin-eq-modal');
+  const titleEl = document.getElementById('admin-eq-modal-title');
+  const bodyEl = document.getElementById('admin-eq-modal-body');
+  const info = getCategoryTileImageInfo(cat);
+
+  titleEl.textContent = `Homepage Button Photo: ${cat.label}`;
+
+  const matchingUnits = state.equipment.filter(
+    (u) => (u.category || '').toLowerCase() === cat.filter.toLowerCase() && u.image_url && !u.image_url.endsWith('.svg')
+  );
+  const otherUnits = state.equipment.filter(
+    (u) => (u.category || '').toLowerCase() !== cat.filter.toLowerCase() && u.image_url && !u.image_url.endsWith('.svg')
+  );
+  const seenUrls = new Set();
+  const fleetChoices = [...matchingUnits, ...otherUnits]
+    .filter((u) => {
+      const url = sanitizeUrl(u.image_url, '');
+      if (!url || seenUrls.has(url)) return false;
+      seenUrls.add(url);
+      return true;
+    })
+    .slice(0, 24);
+
+  bodyEl.innerHTML = `
+    <div class="admin-modal-preview">
+      <img id="admin-tile-modal-preview" src="${escapeHtml(info.primaryUrl)}" alt="${escapeHtml(cat.label)}" data-fallback-equipment="1" />
+      <div style="flex:1;">
+        <div style="font-weight:700;font-size:13.5px;color:#0f172a;">Button #${cat.id}: ${escapeHtml(cat.label)}</div>
+        <div style="font-size:12px;color:#64748b;margin-top:2px;">Paste an image URL below or click any fleet photo to apply it immediately.</div>
+      </div>
+    </div>
+
+    <form id="admin-tile-url-form" style="margin-bottom:18px;">
+      <div class="ds-form-group" style="margin-bottom:10px;">
+        <label style="font-size:12px;font-weight:700;display:block;margin-bottom:4px;">Direct Image URL (https://... or /images/...)</label>
+        <input type="text" id="admin-tile-url-input" class="ds-input" value="${escapeHtml(info.source === 'url' ? info.primaryUrl : '')}" placeholder="https://example.com/photo.jpg" required />
+      </div>
+      <div id="admin-tile-modal-err" style="color:#b10000;font-weight:700;font-size:12.5px;margin-bottom:8px;"></div>
+      <button type="submit" id="admin-tile-url-save" class="btn-red" style="width:100%;">Save Photo URL</button>
+    </form>
+
+    ${fleetChoices.length > 0 ? `
+      <div>
+        <div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:#475569;margin-bottom:8px;">
+          Or Pick From Your Fleet (${matchingUnits.length} matching in ${escapeHtml(cat.label)})
+        </div>
+        <div class="admin-fleet-picker-grid">
+          ${fleetChoices.map((u) => {
+            const url = sanitizeUrl(u.image_url, '/images/categories/cta1.svg');
+            return `
+              <button type="button" class="admin-fleet-pick" data-pick-fleet-url="${escapeHtml(url)}" title="${escapeHtml(u.title)}">
+                <img src="${escapeHtml(url)}" alt="${escapeHtml(u.title)}" loading="lazy" data-fallback-equipment="1" />
+                <span>${escapeHtml(u.title)}</span>
+              </button>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    ` : ''}
+  `;
+
+  dialog.showModal();
+
+  const urlInput = document.getElementById('admin-tile-url-input');
+  const previewImg = document.getElementById('admin-tile-modal-preview');
+  const errEl = document.getElementById('admin-tile-modal-err');
+
+  const saveUrl = async (urlVal) => {
+    errEl.textContent = '';
+    const saveBtn = document.getElementById('admin-tile-url-save');
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Saving...';
+    }
+    try {
+      const res = await adminFetch(`/api/admin/category-images/${cat.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ image_url: urlVal })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.ok) {
+        state.categoryImages[String(cat.id)] = {
+          url: data.url,
+          source: 'url',
+          updated_at: data.updated_at
+        };
+        dialog.close();
+        if (onSaved) onSaved();
+        showAdminToast(`Updated "${cat.label}" homepage photo!`);
+      } else {
+        errEl.textContent = data.error || 'Could not save photo URL.';
+        if (saveBtn) {
+          saveBtn.disabled = false;
+          saveBtn.textContent = 'Save Photo URL';
+        }
+      }
+    } catch {
+      errEl.textContent = 'Network error while saving photo.';
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = 'Save Photo URL';
+      }
+    }
+  };
+
+  if (urlInput && previewImg) {
+    urlInput.addEventListener('input', () => {
+      previewImg.src = sanitizeUrl(urlInput.value, info.fallbackUrl);
+    });
+  }
+
+  document.getElementById('admin-tile-url-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const val = (urlInput.value || '').trim();
+    if (!val) return;
+    await saveUrl(val);
+  });
+
+  document.querySelectorAll('[data-pick-fleet-url]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const pickedUrl = btn.getAttribute('data-pick-fleet-url');
+      if (pickedUrl) await saveUrl(pickedUrl);
+    });
+  });
 }
 
 function renderAdminInventoryTab() {

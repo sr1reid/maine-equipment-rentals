@@ -2544,6 +2544,159 @@ dialog.mer-modal::backdrop {
   cursor: pointer;
 }
 
+/* Homepage Category Photos Manager */
+.admin-tiles-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(238px, 1fr));
+  gap: 16px;
+  padding: 18px;
+}
+
+.admin-tile-card {
+  background: #fff;
+  border: 1px solid #dfe3e8;
+  border-radius: 6px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.05);
+}
+
+.admin-tile-preview {
+  position: relative;
+  aspect-ratio: 4 / 3;
+  background-color: #181a1d;
+  background-size: cover;
+  background-position: center;
+  overflow: hidden;
+}
+
+.admin-tile-preview::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.15) 0%, rgba(0, 0, 0, 0.72) 100%);
+  pointer-events: none;
+}
+
+.admin-tile-badge {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 2;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 999px;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+
+.admin-tile-badge--custom {
+  background: #16a34a;
+  color: #fff;
+}
+
+.admin-tile-badge--default {
+  background: rgba(15, 23, 42, 0.72);
+  color: #e2e8f0;
+}
+
+.admin-tile-num {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.65);
+  color: #fff;
+}
+
+.admin-tile-caption {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 10px;
+  z-index: 2;
+  text-align: center;
+  color: #fff;
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.85);
+}
+
+.admin-tile-caption small {
+  display: block;
+  font-size: 11px;
+  opacity: 0.9;
+}
+
+.admin-tile-caption strong {
+  font-family: 'Oswald', var(--font-heading);
+  font-size: 16px;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  line-height: 1.15;
+}
+
+.admin-tile-actions {
+  padding: 10px;
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  background: #fafbfc;
+  border-top: 1px solid #e5e9ef;
+}
+
+.admin-tile-actions .admin-btn {
+  flex: 1 1 auto;
+}
+
+.admin-fleet-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  max-height: 300px;
+  overflow-y: auto;
+  padding: 4px 2px;
+}
+
+.admin-fleet-pick {
+  border: 2px solid #e2e8f0;
+  border-radius: 4px;
+  background: #fff;
+  padding: 4px;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.15s ease, transform 0.12s ease;
+}
+
+.admin-fleet-pick:hover {
+  border-color: var(--mer-red);
+  transform: translateY(-1px);
+}
+
+.admin-fleet-pick img {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  border-radius: 2px;
+  display: block;
+  background: #f1f5f9;
+}
+
+.admin-fleet-pick span {
+  display: block;
+  font-size: 11px;
+  font-weight: 700;
+  color: #1e293b;
+  margin-top: 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .admin-toast {
   position: fixed;
   bottom: 24px;
