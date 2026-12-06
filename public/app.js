@@ -730,9 +730,6 @@ function renderUnitCard(unit) {
         </div>
 
         <div class="unit-actions-bar">
-          <button type="button" class="unit-action-btn" data-open-lead="quote" data-unit-id="${unit.id}">
-            <span>💬</span> GET A QUOTE
-          </button>
           <button type="button" class="unit-action-btn" data-open-lead="availability" data-unit-id="${unit.id}">
             <span>📅</span> CHECK AVAILABILITY
           </button>
@@ -880,7 +877,7 @@ function renderDetailView(idOrOid) {
 
         <div>
           <div class="detail-price-headline">
-            Rental Price - <strong>Click for a Quote</strong>
+            Rental Rates
           </div>
 
           <div class="detail-rates-box">
@@ -903,9 +900,6 @@ function renderDetailView(idOrOid) {
           </div>
 
           <div class="detail-cta-stack">
-            <button type="button" class="detail-stack-btn" data-open-lead="quote" data-unit-id="${unit.id}">
-              <span>💬 GET A QUOTE</span> <span>&#9654;</span>
-            </button>
             <button type="button" class="detail-stack-btn" data-open-lead="availability" data-unit-id="${unit.id}">
               <span>📅 CHECK AVAILABILITY</span> <span>&#9654;</span>
             </button>

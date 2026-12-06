@@ -989,10 +989,10 @@ button, input, select, textarea {
   text-transform: uppercase;
 }
 
-/* Bottom 4-Button Action Bar on Each Card */
+/* Bottom 3-Button Action Bar on Each Card */
 .unit-actions-bar {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   background-color: #e6e6e6;
   margin-top: 12px;
 }
@@ -2761,7 +2761,7 @@ dialog.mer-modal::backdrop {
     align-items: flex-start;
   }
   .unit-actions-bar {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(3, 1fr);
   }
 }
 
