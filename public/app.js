@@ -4,7 +4,7 @@ const HOMEPAGE_CATEGORIES = [
   { id: 1, label: 'Excavators', filter: 'Excavators' },
   { id: 2, label: 'Excavator Attachments', filter: 'Excavator Attachments' },
   { id: 3, label: 'Skid Steer Loaders', filter: 'Skid Steer Loaders' },
-  { id: 4, label: 'Compact Track Loaders', filter: 'Compact Track Loaders' },
+  { id: 4, label: 'Compact Track Loaders', filter: 'Compact Track Loaders', image: '/images/categories/compact-track-loaders.png' },
   { id: 5, label: 'Mini Skid Steers', filter: 'Mini Skid Steers' },
   { id: 6, label: 'Skid Steer/CTL Attachments', filter: 'Skid Steer/CTL Attachments' },
   { id: 7, label: 'Trenchers', filter: 'Trenchers' },
@@ -341,11 +341,11 @@ function renderView(route) {
 // 1. HOME VIEW
 function renderHomeView() {
   const tilesHtml = HOMEPAGE_CATEGORIES.map((cat) => {
-    const liveUrl = `https://www.maineequipmentrentals.com/images/maineequipmentrentals-bg-cta${cat.id}.jpg`;
+    const primaryUrl = cat.image || `https://www.maineequipmentrentals.com/images/maineequipmentrentals-bg-cta${cat.id}.jpg`;
     const localUrl = `/images/categories/cta${cat.id}.svg`;
     return `
       <li class="cta-tile" data-category="${escapeHtml(cat.filter)}" role="button" tabindex="0" title="${escapeHtml(cat.label)} for rent in Manchester and Hermon, ME">
-        <div class="cta-tile-bg" style="background-image: url('${liveUrl}'), url('${localUrl}');"></div>
+        <div class="cta-tile-bg" style="background-image: url('${primaryUrl}'), url('${localUrl}');"></div>
         <div class="cta-tile-text">
           <span class="cta-first-line">Browse</span>
           <span class="cta-second-line">${escapeHtml(cat.label)}</span>
