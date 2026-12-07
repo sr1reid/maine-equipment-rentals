@@ -3346,32 +3346,101 @@ function renderAdminShell(root) {
   if (state.adminTab === 'settings') bindAdminSettingsEvents(root);
 }
 
-function compressImageFileToDataUrl(file, maxWidth = 960, quality = 0.84) {
+let _heicToModulePromise = null;
+
+function loadHeicToModule() {
+  if (!_heicToModulePromise) {
+    _heicToModulePromise = import('/vendor/heic-to.min.js').catch((err) => {
+      _heicToModulePromise = null;
+      throw err;
+    });
+  }
+  return _heicToModulePromise;
+}
+
+function isLikelyHeicFile(file) {
+  if (!file) return false;
+  const t = (file.type || '').toLowerCase();
+  if (t === 'image/heic' || t === 'image/heif' || t === 'image/heic-sequence' || t === 'image/heif-sequence') {
+    return true;
+  }
+  return /\.(heic|heif)$/i.test(file.name || '');
+}
+
+async function hasHeicMagicBytes(file) {
+  try {
+    if (!file || typeof file.slice !== 'function' || file.size < 12) return false;
+    const buf = await file.slice(0, 16).arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    const ftyp = String.fromCharCode(bytes[4], bytes[5], bytes[6], bytes[7]);
+    if (ftyp !== 'ftyp') return false;
+    const brand = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]).toLowerCase();
+    return ['heic', 'heix', 'hevc', 'hevx', 'heim', 'heis', 'mif1', 'msf1'].includes(brand);
+  } catch {
+    return false;
+  }
+}
+
+function decodeBlobViaImageElement(blob, fileName = 'image') {
   return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Could not read selected file.'));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error('Unsupported or corrupted image file.'));
-      img.onload = () => {
-        const scale = img.width > maxWidth ? maxWidth / img.width : 1;
-        const w = Math.max(1, Math.round(img.width * scale));
-        const h = Math.max(1, Math.round(img.height * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0, w, h);
-        let dataUrl = canvas.toDataURL('image/jpeg', quality);
-        if (dataUrl.length > 900 * 1024) {
-          dataUrl = canvas.toDataURL('image/jpeg', 0.68);
-        }
-        resolve(dataUrl);
-      };
-      img.src = reader.result;
+    const objUrl = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => {
+      resolve({
+        source: img,
+        width: img.naturalWidth || img.width,
+        height: img.naturalHeight || img.height,
+        cleanup: () => URL.revokeObjectURL(objUrl)
+      });
     };
-    reader.readAsDataURL(file);
+    img.onerror = () => {
+      URL.revokeObjectURL(objUrl);
+      reject(new Error(`Could not decode "${fileName}". Please use JPG, PNG, WebP, or HEIC.`));
+    };
+    img.src = objUrl;
   });
+}
+
+async function decodeHeicWithLibrary(file) {
+  const { heicTo } = await loadHeicToModule();
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await heicTo({ blob: file, type: 'bitmap' });
+      return {
+        source: bitmap,
+        width: bitmap.width,
+        height: bitmap.height,
+        cleanup: () => { try { bitmap.close(); } catch { /* ignore */ } }
+      };
+    } catch {
+      // fall through to Blob conversion
+    }
+  }
+  const jpgBlob = await heicTo({ blob: file, type: 'image/jpeg', quality: 0.94 });
+  return decodeBlobViaImageElement(jpgBlob, file.name || 'HEIC photo');
+}
+
+async function compressImageFileToDataUrl(file, maxWidth = 960, quality = 0.84) {
+  const decoded = await decodeImageSource(file);
+  try {
+    const scale = decoded.width > maxWidth ? maxWidth / decoded.width : 1;
+    const w = Math.max(1, Math.round(decoded.width * scale));
+    const h = Math.max(1, Math.round(decoded.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(decoded.source, 0, 0, w, h);
+    let dataUrl = canvas.toDataURL('image/jpeg', quality);
+    if (dataUrl.length > 900 * 1024) {
+      dataUrl = canvas.toDataURL('image/jpeg', 0.68);
+    }
+    return dataUrl;
+  } finally {
+    decoded.cleanup();
+  }
 }
 
 function formatByteSize(bytes) {
@@ -3389,6 +3458,7 @@ function canvasToBlobAsync(canvas, mime, quality) {
 }
 
 async function decodeImageSource(file) {
+  // Fast native path (works for JPG/PNG/WebP in all browsers, plus native HEIC in Safari)
   if (typeof createImageBitmap === 'function') {
     try {
       const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
@@ -3399,26 +3469,20 @@ async function decodeImageSource(file) {
         cleanup: () => { try { bitmap.close(); } catch { /* ignore */ } }
       };
     } catch {
-      // fall through to Image()
+      // fall through to HEIC decoder or Image()
     }
   }
-  return new Promise((resolve, reject) => {
-    const objUrl = URL.createObjectURL(file);
-    const img = new Image();
-    img.onload = () => {
-      resolve({
-        source: img,
-        width: img.naturalWidth || img.width,
-        height: img.naturalHeight || img.height,
-        cleanup: () => URL.revokeObjectURL(objUrl)
-      });
-    };
-    img.onerror = () => {
-      URL.revokeObjectURL(objUrl);
-      reject(new Error(`Could not decode "${file.name || 'image'}". Please use JPG, PNG, or WebP.`));
-    };
-    img.src = objUrl;
-  });
+
+  // Decode HEIC/HEIF (e.g. iPhone photos in Chrome/Firefox/Edge) using self-hosted libheif
+  if (isLikelyHeicFile(file) || (await hasHeicMagicBytes(file))) {
+    try {
+      return await decodeHeicWithLibrary(file);
+    } catch (err) {
+      throw new Error(`Could not convert HEIC photo "${file.name || 'image'}": ${err?.message || 'unsupported HEIC variant'}`);
+    }
+  }
+
+  return decodeBlobViaImageElement(file, file.name || 'image');
 }
 
 async function optimizeUnitPhotoFile(file, { storageMode = 'd1' } = {}) {
@@ -3536,7 +3600,7 @@ function renderAdminTilesTab() {
         </div>
       </div>
 
-      <input type="file" id="admin-tile-file-input" accept="image/jpeg,image/png,image/webp" style="display:none;" />
+      <input type="file" id="admin-tile-file-input" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif" style="display:none;" />
 
       <div class="admin-tiles-grid">
         ${list.length === 0 ? `
@@ -4476,11 +4540,11 @@ function openAdminEquipmentModal(unit, root, { forceCreate = false, initialTab =
         <div id="eq-ed-storage-banner" class="eq-ed-storage-banner"></div>
 
         <div class="eq-ed-dropzone" id="eq-ed-dropzone" tabindex="0" role="button" aria-label="Upload high-quality unit photos">
-          <input type="file" id="eq-ed-photo-files" accept="image/jpeg,image/png,image/webp,image/*" multiple style="display:none;" />
+          <input type="file" id="eq-ed-photo-files" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif,image/*" multiple style="display:none;" />
           <div class="eq-ed-dropzone-icon">📸</div>
           <div class="eq-ed-dropzone-title">Drag &amp; drop high-resolution photos here</div>
           <div class="eq-ed-dropzone-sub">
-            Select multiple JPG, PNG, or WebP photos from your computer or phone — or paste (Ctrl/⌘+V). Up to 20 photos per unit.
+            Select multiple JPG, PNG, WebP, or HEIC (iPhone) photos from your computer or phone — or paste (Ctrl/⌘+V). Up to 20 photos per unit.
           </div>
           <div class="eq-ed-dropzone-actions">
             <button type="button" class="admin-btn admin-btn--primary admin-btn--sm" id="eq-ed-choose-files-btn">
@@ -4921,9 +4985,11 @@ function openAdminEquipmentModal(unit, root, { forceCreate = false, initialTab =
 
   // Multi-file upload handler (works for drag/drop, file picker, and paste!)
   const handleFilesSelected = async (fileList) => {
-    const files = Array.from(fileList || []).filter((f) => f && (f.type.startsWith('image/') || /\.(jpe?g|png|webp)$/i.test(f.name || '')));
+    const files = Array.from(fileList || []).filter(
+      (f) => f && (f.type.startsWith('image/') || /\.(jpe?g|png|webp|heic|heif)$/i.test(f.name || ''))
+    );
     if (files.length === 0) {
-      setUploadStatus('Please select valid JPG, PNG, or WebP image files.', true);
+      setUploadStatus('Please select valid JPG, PNG, WebP, or HEIC image files.', true);
       return;
     }
     if (isUploadingPhotos) return;
@@ -4943,7 +5009,11 @@ function openAdminEquipmentModal(unit, root, { forceCreate = false, initialTab =
 
     for (let i = 0; i < batch.length; i++) {
       const file = batch[i];
-      setUploadStatus(`Optimizing & ${isEdit ? 'uploading' : 'preparing'} photo ${i + 1} of ${batch.length} (${file.name || 'image'})...`);
+      const isHeic = isLikelyHeicFile(file);
+      const actionVerb = isHeic
+        ? (isEdit ? 'Converting HEIC & uploading' : 'Converting HEIC & preparing')
+        : (isEdit ? 'Optimizing & uploading' : 'Optimizing & preparing');
+      setUploadStatus(`${actionVerb} photo ${i + 1} of ${batch.length} (${file.name || 'image'})...`);
       try {
         const optimized = await optimizeUnitPhotoFile(file, { storageMode: storageInfo.mode });
         if (!isEdit) {
