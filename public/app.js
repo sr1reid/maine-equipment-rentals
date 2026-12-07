@@ -77,7 +77,7 @@ const state = {
   adminUser: null,
   adminSessionChecked: false,
   adminAllowedEmails: [],
-  adminTab: 'inventory',
+  adminTab: 'crm',
   adminLeads: [],
   adminLeadsLoaded: false,
   adminSearch: '',
@@ -2599,6 +2599,7 @@ async function renderAdminView(root, { forceVerify = false, refreshLeads = false
               state.adminUser = data.user;
               state.adminAllowedEmails = data.allowedEmails || [];
               state.adminSessionChecked = true;
+              state.adminTab = 'crm';
               state.adminLeadsLoaded = false;
               state.adminAnalyticsLoaded = false;
               state.adminCrmLoaded = false;
@@ -2866,10 +2867,6 @@ function renderAdminShell(root) {
 
         <div class="admin-tabs-wrap">
           <div class="admin-tabs" role="tablist">
-            <button type="button" role="tab" class="admin-tab ${state.adminTab === 'inventory' ? 'active' : ''}" data-admin-tab="inventory">
-              Equipment &amp; Rates
-              <span class="admin-tab-count">${catalogUnits}</span>
-            </button>
             <button type="button" role="tab" class="admin-tab ${state.adminTab === 'crm' ? 'active' : ''}" data-admin-tab="crm">
               CRM
               <span class="admin-tab-count">${crmAccountsCount || 'EZR'}</span>
@@ -2877,6 +2874,10 @@ function renderAdminShell(root) {
             <button type="button" role="tab" class="admin-tab ${state.adminTab === 'analytics' ? 'active' : ''}" data-admin-tab="analytics">
               Analytics
               <span class="admin-tab-count">Sankey</span>
+            </button>
+            <button type="button" role="tab" class="admin-tab ${state.adminTab === 'inventory' ? 'active' : ''}" data-admin-tab="inventory">
+              Equipment &amp; Rates
+              <span class="admin-tab-count">${catalogUnits}</span>
             </button>
             <button type="button" role="tab" class="admin-tab ${state.adminTab === 'tiles' ? 'active' : ''}" data-admin-tab="tiles">
               Homepage Photos
