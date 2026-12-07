@@ -10,12 +10,10 @@ binding = "DB"
 database_name = "maine-equipment-rentals-db"
 database_id = "64f2f308-7673-4c12-adfb-1e8bfd1148dd"
 
-# Recommended for high-resolution multi-photo unit galleries (10 GB free, $0 egress):
-# 1. Run: npx wrangler r2 bucket create maine-equipment-rentals-media
-# 2. Uncomment below (or bind R2 bucket "MEDIA" in Cloudflare Pages -> Settings -> Bindings)
-# [[r2_buckets]]
-# binding = "MEDIA"
-# bucket_name = "maine-equipment-rentals-media"
+# Cloudflare R2 Object Storage for high-resolution equipment photo galleries
+[[r2_buckets]]
+binding = "MEDIA"
+bucket_name = "maine-equipment-rentals-media"
 
 [vars]
 NOTIFICATION_FROM_EMAIL = "Maine Equipment Rentals <notifications@maineequipmentrentals.com>"
