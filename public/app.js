@@ -833,7 +833,6 @@ function renderUnitCard(unit) {
       <div class="unit-media-col">
         <a href="${detailUrl}" data-nav="${detailUrl}" class="unit-img-wrap">
           ${unit.is_new ? '<span class="unit-badge-new">New</span>' : ''}
-          <span class="unit-badge-branch">${escapeHtml(unit.location || 'Manchester & Hermon')}</span>
           ${photoCount > 1 ? `<span class="unit-photo-count-badge" title="${photoCount} photos available">📷 ${photoCount}</span>` : ''}
           <img
             src="${escapeHtml(coverUrl)}"
@@ -2035,7 +2034,6 @@ function renderPriceSheetView() {
       <tr>
         <td><a href="/inventory/${u.id}" data-nav="/inventory/${u.id}" style="font-weight:700;color:#0b3254;">${escapeHtml(u.title)}</a></td>
         <td>${escapeHtml(u.summary_specs || '')}</td>
-        <td>${escapeHtml(u.location || 'Both')}</td>
         <td style="text-align:right;font-weight:700;">$${fmtMoney(u.daily_rate)}</td>
         <td style="text-align:right;">$${fmtMoney(u.weekend_rate)}</td>
         <td style="text-align:right;font-weight:700;">$${fmtMoney(u.weekly_rate)}</td>
@@ -2057,7 +2055,6 @@ function renderPriceSheetView() {
               <tr>
                 <th>Equipment Model</th>
                 <th>Key Specifications</th>
-                <th>Branch</th>
                 <th style="text-align:right;">Daily</th>
                 <th style="text-align:right;">Weekend</th>
                 <th style="text-align:right;">Weekly</th>
@@ -2219,7 +2216,7 @@ function openLeadModal(leadType, unitId) {
     ? `<div style="background:#f5f5f5;border-left:4px solid #b10000;padding:12px 14px;margin-bottom:16px;display:flex;justify-content:space-between;align-items:center;gap:12px;">
         <div>
           <strong style="font-size:17px;">${escapeHtml(unit.title)}</strong>
-          <div style="font-size:13px;color:#555;">Stock #${escapeHtml(unit.stock_number || '—')} | ${escapeHtml(unit.location || 'Manchester & Hermon')}</div>
+          <div style="font-size:13px;color:#555;">Stock #${escapeHtml(unit.stock_number || '—')} | Manchester &amp; Hermon, ME</div>
         </div>
         <div style="text-align:right;font-size:13px;font-weight:700;">
           Daily: $${fmtMoney(unit.daily_rate)}<br/>Weekly: $${fmtMoney(unit.weekly_rate)}
