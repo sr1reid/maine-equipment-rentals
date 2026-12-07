@@ -318,6 +318,18 @@ async function loadInitialData() {
   }
 }
 
+function syncInventoryFiltersFromParams(params, categoryKey = 'category') {
+  state.filters.q = params.get('q') || '';
+  state.filters.category = params.get(categoryKey) || '';
+  state.filters.vehicleType = params.get('vt') || '';
+  state.filters.make = params.get('make') || '';
+  state.filters.location = params.get('location') || '';
+  state.filters.fuelType = params.get('fuel') || '';
+  state.filters.sortBy = params.get('sort') || 'featured';
+  state.filters.page = 1;
+  state.filters.moreExpanded = Boolean(state.filters.fuelType);
+}
+
 // Normalize legacy DealerSpike paths into clean routes
 function resolveRoute(pathname, search) {
   const params = new URLSearchParams(search || '');
@@ -332,15 +344,7 @@ function resolveRoute(pathname, search) {
     if (page === 'xinventorymap') {
       return { view: 'sitemap' };
     }
-    if (params.get('filter')) {
-      state.filters.category = params.get('filter');
-    }
-    if (params.get('make')) {
-      state.filters.make = params.get('make');
-    }
-    if (params.get('vt')) {
-      state.filters.vehicleType = params.get('vt');
-    }
+    syncInventoryFiltersFromParams(params, 'filter');
     return { view: 'inventory' };
   }
 
@@ -365,11 +369,7 @@ function resolveRoute(pathname, search) {
     return { view: 'detail', id };
   }
   if (p === '/inventory') {
-    if (params.get('category')) state.filters.category = params.get('category');
-    if (params.get('make')) state.filters.make = params.get('make');
-    if (params.get('vt')) state.filters.vehicleType = params.get('vt');
-    if (params.get('location')) state.filters.location = params.get('location');
-    if (params.get('q')) state.filters.q = params.get('q');
+    syncInventoryFiltersFromParams(params, 'category');
     return { view: 'inventory' };
   }
 
@@ -381,15 +381,6 @@ function navigateTo(url, push = true) {
     window.history.pushState({}, '', url);
   }
   const parsed = new URL(url, window.location.origin);
-  // Reset filters only when navigating cleanly to /inventory with new query params
-  if (parsed.pathname === '/inventory' && parsed.search) {
-    state.filters.category = parsed.searchParams.get('category') || '';
-    state.filters.make = parsed.searchParams.get('make') || '';
-    state.filters.vehicleType = parsed.searchParams.get('vt') || '';
-    state.filters.location = parsed.searchParams.get('location') || '';
-    state.filters.q = parsed.searchParams.get('q') || '';
-    state.filters.page = 1;
-  }
   const route = resolveRoute(parsed.pathname, parsed.search);
   renderView(route);
   window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -599,11 +590,7 @@ function bindHomeEvents() {
       e.preventDefault();
       const q = document.getElementById('hero-search-input').value.trim();
       if (q) trackAnalyticsEvent('search', { path: '/', label: q });
-      state.filters.q = q;
-      state.filters.category = '';
-      state.filters.make = '';
-      state.filters.page = 1;
-      navigateTo(`/inventory?q=${encodeURIComponent(q)}`);
+      navigateTo(q ? `/inventory?q=${encodeURIComponent(q)}` : '/inventory');
     });
   }
 
@@ -611,10 +598,6 @@ function bindHomeEvents() {
     const handler = () => {
       const cat = tile.getAttribute('data-category');
       trackAnalyticsEvent('category_click', { path: '/', category: cat, label: cat });
-      state.filters.category = cat;
-      state.filters.make = '';
-      state.filters.q = '';
-      state.filters.page = 1;
       navigateTo(`/inventory?category=${encodeURIComponent(cat)}`);
     };
     tile.addEventListener('click', handler);
@@ -630,10 +613,6 @@ function bindHomeEvents() {
     const handler = () => {
       const make = card.getAttribute('data-make');
       trackAnalyticsEvent('brand_click', { path: '/', label: make });
-      state.filters.make = make;
-      state.filters.category = '';
-      state.filters.q = '';
-      state.filters.page = 1;
       navigateTo(`/inventory?make=${encodeURIComponent(make)}`);
     };
     card.addEventListener('click', handler);
