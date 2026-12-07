@@ -504,6 +504,165 @@ function parseNum(val) {
   return Number.isNaN(n) || !Number.isFinite(n) ? null : n;
 }
 
+const MAX_R2_PHOTO_BYTES = 10 * 1024 * 1024; // 10 MB high-res photos when Cloudflare R2 is bound
+const MAX_D1_PHOTO_BYTES = 650 * 1024; // 650 KB binary (~867 KB base64) safe under D1 1 MB limit
+const MAX_PHOTOS_PER_UNIT = 20;
+
+async function ensureEquipmentPhotosTable(db) {
+  await db
+    .prepare(`
+      CREATE TABLE IF NOT EXISTS equipment_photos (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        equipment_id INTEGER NOT NULL,
+        storage_type TEXT NOT NULL DEFAULT 'd1',
+        r2_key TEXT,
+        url TEXT,
+        content_type TEXT NOT NULL DEFAULT 'image/webp',
+        image_data TEXT,
+        caption TEXT DEFAULT '',
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        is_primary INTEGER NOT NULL DEFAULT 0,
+        width INTEGER,
+        height INTEGER,
+        file_size INTEGER DEFAULT 0,
+        created_at TEXT DEFAULT (datetime('now')),
+        updated_at TEXT DEFAULT (datetime('now'))
+      )
+    `)
+    .run();
+  await db
+    .prepare('CREATE INDEX IF NOT EXISTS idx_equipment_photos_eq ON equipment_photos(equipment_id, sort_order, id)')
+    .run();
+}
+
+function detectImageMimeFromBytes(bytes) {
+  if (!bytes || bytes.length < 12) return null;
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  if (
+    bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
+    bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  if (
+    bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+    bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  return null;
+}
+
+function mimeToExt(mime) {
+  if (mime === 'image/png') return 'png';
+  if (mime === 'image/webp') return 'webp';
+  return 'jpg';
+}
+
+function uint8ToBase64(bytes) {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function base64ToUint8(b64) {
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function buildPhotoPublicUrl(row) {
+  if (row.storage_type === 'url') {
+    return sanitizeImageUrl(row.url);
+  }
+  const version = encodeURIComponent(row.updated_at || '1');
+  return `/api/equipment-photo/${row.id}?v=${version}`;
+}
+
+function formatPhotoRow(row) {
+  return {
+    id: row.id,
+    equipment_id: row.equipment_id,
+    url: buildPhotoPublicUrl(row),
+    caption: row.caption || '',
+    sort_order: Number(row.sort_order || 0),
+    is_primary: Boolean(row.is_primary),
+    width: row.width || null,
+    height: row.height || null,
+    file_size: Number(row.file_size || 0),
+    storage_type: row.storage_type || 'd1',
+    content_type: row.content_type || 'image/jpeg',
+    updated_at: row.updated_at || null
+  };
+}
+
+async function getUnitPhotos(db, eqId) {
+  await ensureEquipmentPhotosTable(db);
+  const { results } = await db
+    .prepare(`
+      SELECT id, equipment_id, storage_type, url, content_type, caption,
+             sort_order, is_primary, width, height, file_size, updated_at
+      FROM equipment_photos
+      WHERE equipment_id = ?
+      ORDER BY is_primary DESC, sort_order ASC, id ASC
+    `)
+    .bind(eqId)
+    .all();
+  return (results || []).map(formatPhotoRow);
+}
+
+async function syncEquipmentCoverPhoto(db, eqId) {
+  const { results } = await db
+    .prepare(`
+      SELECT id, storage_type, url, updated_at, is_primary, sort_order
+      FROM equipment_photos
+      WHERE equipment_id = ?
+      ORDER BY is_primary DESC, sort_order ASC, id ASC
+    `)
+    .bind(eqId)
+    .all();
+  const rows = results || [];
+  if (rows.length > 0) {
+    const primary = rows[0];
+    if (!primary.is_primary) {
+      await db.prepare('UPDATE equipment_photos SET is_primary = 0 WHERE equipment_id = ?').bind(eqId).run();
+      await db.prepare('UPDATE equipment_photos SET is_primary = 1 WHERE id = ?').bind(primary.id).run();
+    }
+    const coverUrl = buildPhotoPublicUrl(primary);
+    await db
+      .prepare("UPDATE equipment SET image_url = ?, updated_at = datetime('now') WHERE id = ?")
+      .bind(coverUrl, eqId)
+      .run();
+    return coverUrl;
+  }
+
+  const eq = await db.prepare('SELECT image_url FROM equipment WHERE id = ?').bind(eqId).first();
+  if (eq && eq.image_url && String(eq.image_url).startsWith('/api/equipment-photo/')) {
+    const fallback = '/images/categories/cta1.svg';
+    await db
+      .prepare("UPDATE equipment SET image_url = ?, updated_at = datetime('now') WHERE id = ?")
+      .bind(fallback, eqId)
+      .run();
+    return fallback;
+  }
+  return eq ? eq.image_url : '/images/categories/cta1.svg';
+}
+
+async function deleteR2ObjectSafe(env, r2Key) {
+  if (!env.MEDIA || !r2Key) return;
+  try {
+    await env.MEDIA.delete(r2Key);
+  } catch (err) {
+    console.error('R2 delete warning:', err);
+  }
+}
+
 async function readJsonBody(request, maxBytes = MAX_JSON_BYTES) {
   const contentLength = Number(request.headers.get('Content-Length') || 0);
   if (contentLength > maxBytes) {
@@ -875,21 +1034,102 @@ export async function onRequest(context) {
   const route = routeParts.join('/');
 
   try {
-    // GET /api/equipment (explicit public catalog columns only)
+    // GET /api/equipment (explicit public catalog columns + gallery photo metadata)
     if (route === 'equipment' && method === 'GET') {
-      const { results } = await db
-        .prepare(`
-          SELECT id, legacy_oid, title, make, model, year, category, subcategory,
-                 vehicle_type, condition, stock_number, location, daily_rate,
-                 weekend_rate, weekly_rate, monthly_rate, summary_specs, general_info,
-                 fuel_type, engine, horsepower, weight, lift_capacity, drive,
-                 transmission, displacement, image_url, is_new, is_featured, status
-          FROM equipment
-          ORDER BY is_featured DESC, id ASC
-        `)
-        .all();
-      const items = results || [];
+      await ensureEquipmentPhotosTable(db);
+      const [{ results }, { results: photoRows }] = await Promise.all([
+        db
+          .prepare(`
+            SELECT id, legacy_oid, title, make, model, year, category, subcategory,
+                   vehicle_type, condition, stock_number, location, daily_rate,
+                   weekend_rate, weekly_rate, monthly_rate, summary_specs, general_info,
+                   fuel_type, engine, horsepower, weight, lift_capacity, drive,
+                   transmission, displacement, image_url, is_new, is_featured, status
+            FROM equipment
+            ORDER BY is_featured DESC, id ASC
+          `)
+          .all(),
+        db
+          .prepare(`
+            SELECT id, equipment_id, storage_type, url, content_type, caption,
+                   sort_order, is_primary, width, height, file_size, updated_at
+            FROM equipment_photos
+            ORDER BY equipment_id ASC, is_primary DESC, sort_order ASC, id ASC
+          `)
+          .all()
+      ]);
+      const photosByEq = new Map();
+      for (const pRow of photoRows || []) {
+        const key = Number(pRow.equipment_id);
+        if (!photosByEq.has(key)) photosByEq.set(key, []);
+        photosByEq.get(key).push(formatPhotoRow(pRow));
+      }
+      const items = (results || []).map((item) => {
+        const photos = photosByEq.get(Number(item.id)) || [];
+        return {
+          ...item,
+          photos,
+          photo_count: photos.length > 0 ? photos.length : (item.image_url ? 1 : 0)
+        };
+      });
       return jsonResponse(request, { items, equipment: items });
+    }
+
+    // GET /api/equipment/:id/photos (public ordered photo gallery for a unit)
+    if (routeParts[0] === 'equipment' && routeParts[1] && routeParts[2] === 'photos' && method === 'GET') {
+      const eqId = parsePositiveInt(routeParts[1]);
+      if (!eqId) {
+        return jsonResponse(request, { error: 'Invalid equipment ID.' }, 400);
+      }
+      const photos = await getUnitPhotos(db, eqId);
+      return jsonResponse(request, { ok: true, equipment_id: eqId, photos });
+    }
+
+    // GET /api/equipment-photo/:photoId (serves uploaded unit photo from R2 or D1 fallback)
+    if (routeParts[0] === 'equipment-photo' && routeParts[1] && method === 'GET') {
+      const photoId = parsePositiveInt(routeParts[1]);
+      if (!photoId) {
+        return jsonResponse(request, { error: 'Invalid photo ID.' }, 400);
+      }
+      await ensureEquipmentPhotosTable(db);
+      const row = await db
+        .prepare('SELECT id, storage_type, r2_key, url, content_type, image_data, updated_at FROM equipment_photos WHERE id = ?')
+        .bind(photoId)
+        .first();
+      if (!row) {
+        return jsonResponse(request, { error: 'Photo not found.' }, 404);
+      }
+      if (row.storage_type === 'url') {
+        return Response.redirect(sanitizeImageUrl(row.url), 302);
+      }
+      const allowedMimes = new Set(['image/jpeg', 'image/png', 'image/webp']);
+      const mime = allowedMimes.has(row.content_type) ? row.content_type : 'image/jpeg';
+
+      if (row.storage_type === 'r2' && row.r2_key && env.MEDIA) {
+        const obj = await env.MEDIA.get(row.r2_key);
+        if (!obj) {
+          return jsonResponse(request, { error: 'Photo object not found in storage.' }, 404);
+        }
+        const headers = new Headers();
+        headers.set('Content-Type', (obj.httpMetadata && obj.httpMetadata.contentType) || mime);
+        headers.set('X-Content-Type-Options', 'nosniff');
+        headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+        if (obj.httpEtag) headers.set('ETag', obj.httpEtag);
+        return new Response(obj.body, { status: 200, headers });
+      }
+
+      if (!row.image_data) {
+        return jsonResponse(request, { error: 'Photo data unavailable.' }, 404);
+      }
+      const bytes = base64ToUint8(row.image_data);
+      return new Response(bytes, {
+        status: 200,
+        headers: {
+          'Content-Type': mime,
+          'X-Content-Type-Options': 'nosniff',
+          'Cache-Control': 'public, max-age=31536000, immutable'
+        }
+      });
     }
 
     // GET /api/settings (public safe settings only)
@@ -1299,6 +1539,44 @@ export async function onRequest(context) {
         return jsonResponse(request, { ok: true, user: adminUser, allowedEmails }, 200, { noStore: true });
       }
 
+      // GET /api/admin/storage-status (reports active photo storage backend: R2 vs D1 fallback)
+      if (route === 'admin/storage-status' && method === 'GET') {
+        await ensureEquipmentPhotosTable(db);
+        const statsRow = await db
+          .prepare(`
+            SELECT
+              COUNT(*) AS total_photos,
+              SUM(CASE WHEN storage_type = 'r2' THEN 1 ELSE 0 END) AS r2_photos,
+              SUM(CASE WHEN storage_type = 'd1' THEN 1 ELSE 0 END) AS d1_photos,
+              SUM(CASE WHEN storage_type = 'url' THEN 1 ELSE 0 END) AS url_photos,
+              COALESCE(SUM(file_size), 0) AS total_bytes,
+              COALESCE(SUM(CASE WHEN storage_type = 'd1' THEN LENGTH(COALESCE(image_data, '')) ELSE 0 END), 0) AS d1_bytes
+            FROM equipment_photos
+          `)
+          .first();
+        const r2Bound = Boolean(env.MEDIA);
+        return jsonResponse(
+          request,
+          {
+            ok: true,
+            mode: r2Bound ? 'r2' : 'd1',
+            r2_bound: r2Bound,
+            max_photo_bytes: r2Bound ? MAX_R2_PHOTO_BYTES : MAX_D1_PHOTO_BYTES,
+            max_photos_per_unit: MAX_PHOTOS_PER_UNIT,
+            stats: {
+              total_photos: Number(statsRow?.total_photos || 0),
+              r2_photos: Number(statsRow?.r2_photos || 0),
+              d1_photos: Number(statsRow?.d1_photos || 0),
+              url_photos: Number(statsRow?.url_photos || 0),
+              total_bytes: Number(statsRow?.total_bytes || 0),
+              d1_bytes: Number(statsRow?.d1_bytes || 0)
+            }
+          },
+          200,
+          { noStore: true }
+        );
+      }
+
       // POST /api/admin/equipment
       if (route === 'admin/equipment' && method === 'POST') {
         const parsed = await readJsonBody(request, MAX_JSON_BYTES);
@@ -1318,9 +1596,9 @@ export async function onRequest(context) {
               title, stock_number, make, model, year, category, subcategory,
               vehicle_type, condition, location, daily_rate, weekend_rate,
               weekly_rate, monthly_rate, summary_specs, general_info, fuel_type, engine,
-              horsepower, weight, lift_capacity, image_url, status, is_new, is_featured,
-              updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+              horsepower, weight, lift_capacity, drive, transmission, displacement,
+              image_url, status, is_new, is_featured, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
           `)
           .bind(
             title,
@@ -1344,6 +1622,9 @@ export async function onRequest(context) {
             cleanSingleLine(b.horsepower || '', 60) || null,
             cleanSingleLine(b.weight || '', 60) || null,
             cleanSingleLine(b.lift_capacity || '', 60) || null,
+            cleanSingleLine(b.drive || '', 60) || null,
+            cleanSingleLine(b.transmission || '', 60) || null,
+            cleanSingleLine(b.displacement || '', 60) || null,
             sanitizeImageUrl(b.image_url),
             status,
             b.is_new === true || b.is_new === 1 || b.is_new === '1' || b.is_new === 'on' ? 1 : 0,
@@ -1353,7 +1634,7 @@ export async function onRequest(context) {
         return jsonResponse(request, { ok: true, id: info?.meta?.last_row_id || null }, 200, { noStore: true });
       }
 
-      // POST /api/admin/equipment/bulk (bulk status or branch update)
+      // POST /api/admin/equipment/bulk (bulk status update)
       if (route === 'admin/equipment/bulk' && method === 'POST') {
         const parsed = await readJsonBody(request, MAX_JSON_BYTES);
         if (parsed.error) {
@@ -1387,8 +1668,359 @@ export async function onRequest(context) {
         return jsonResponse(request, { error: 'No bulk update action specified.' }, 400, { noStore: true });
       }
 
+      // MULTI-PHOTO GALLERY ENDPOINTS: /api/admin/equipment/:id/photos[/:photoId|/reorder]
+      if (routeParts[0] === 'admin' && routeParts[1] === 'equipment' && routeParts[2] && routeParts[3] === 'photos') {
+        const eqId = parsePositiveInt(routeParts[2]);
+        if (!eqId) {
+          return jsonResponse(request, { error: 'Invalid equipment ID.' }, 400, { noStore: true });
+        }
+        await ensureEquipmentPhotosTable(db);
+        const eqRow = await db.prepare('SELECT id, image_url FROM equipment WHERE id = ?').bind(eqId).first();
+        if (!eqRow) {
+          return jsonResponse(request, { error: 'Equipment unit not found.' }, 404, { noStore: true });
+        }
+
+        // GET /api/admin/equipment/:id/photos
+        if (!routeParts[4] && method === 'GET') {
+          const photos = await getUnitPhotos(db, eqId);
+          return jsonResponse(
+            request,
+            {
+              ok: true,
+              equipment_id: eqId,
+              storage_mode: env.MEDIA ? 'r2' : 'd1',
+              max_photo_bytes: env.MEDIA ? MAX_R2_PHOTO_BYTES : MAX_D1_PHOTO_BYTES,
+              photos
+            },
+            200,
+            { noStore: true }
+          );
+        }
+
+        // PUT /api/admin/equipment/:id/photos/reorder
+        if (routeParts[4] === 'reorder' && method === 'PUT') {
+          const parsed = await readJsonBody(request, MAX_JSON_BYTES);
+          if (parsed.error) {
+            return jsonResponse(request, { error: parsed.error }, parsed.status, { noStore: true });
+          }
+          const ids = Array.isArray(parsed.data.photo_ids)
+            ? parsed.data.photo_ids.map(parsePositiveInt).filter(Boolean)
+            : [];
+          if (ids.length === 0) {
+            return jsonResponse(request, { error: 'photo_ids array is required.' }, 400, { noStore: true });
+          }
+          const primaryId = parsePositiveInt(parsed.data.primary_id) || ids[0];
+          await db.prepare('UPDATE equipment_photos SET is_primary = 0 WHERE equipment_id = ?').bind(eqId).run();
+          for (let i = 0; i < ids.length; i++) {
+            await db
+              .prepare(`
+                UPDATE equipment_photos
+                SET sort_order = ?, is_primary = ?, updated_at = datetime('now')
+                WHERE id = ? AND equipment_id = ?
+              `)
+              .bind(i, ids[i] === primaryId ? 1 : 0, ids[i], eqId)
+              .run();
+          }
+          const imageUrl = await syncEquipmentCoverPhoto(db, eqId);
+          const photos = await getUnitPhotos(db, eqId);
+          return jsonResponse(request, { ok: true, photos, image_url: imageUrl }, 200, { noStore: true });
+        }
+
+        // POST /api/admin/equipment/:id/photos (upload binary file or add URL / base64 photo)
+        if (!routeParts[4] && method === 'POST') {
+          const existingCountRow = await db
+            .prepare('SELECT COUNT(*) AS cnt, COALESCE(MAX(sort_order), -1) AS max_ord FROM equipment_photos WHERE equipment_id = ?')
+            .bind(eqId)
+            .first();
+          let existingCount = Number(existingCountRow?.cnt || 0);
+          let nextOrder = Number(existingCountRow?.max_ord ?? -1) + 1;
+
+          if (existingCount >= MAX_PHOTOS_PER_UNIT) {
+            return jsonResponse(
+              request,
+              { error: `Maximum of ${MAX_PHOTOS_PER_UNIT} photos per unit reached. Remove a photo before adding more.` },
+              400,
+              { noStore: true }
+            );
+          }
+
+          const contentTypeHeader = (request.headers.get('Content-Type') || '').toLowerCase();
+          const nowTs = String(Date.now());
+          const r2Bound = Boolean(env.MEDIA);
+
+          let bytes = null;
+          let detectedMime = null;
+          let urlVal = '';
+          let caption = '';
+          let width = null;
+          let height = null;
+          let makePrimary = false;
+          let seedLegacyUrl = '';
+
+          if (contentTypeHeader.includes('multipart/form-data')) {
+            let form;
+            try {
+              form = await request.formData();
+            } catch {
+              return jsonResponse(request, { error: 'Invalid multipart upload.' }, 400, { noStore: true });
+            }
+            const file = form.get('file');
+            caption = cleanSingleLine(form.get('caption') || '', 160);
+            width = parsePositiveInt(form.get('width'));
+            height = parsePositiveInt(form.get('height'));
+            makePrimary = form.get('is_primary') === '1' || form.get('is_primary') === 'true';
+            seedLegacyUrl = cleanStr(form.get('seed_legacy_url') || '', 500);
+
+            if (!file || typeof file === 'string' || typeof file.arrayBuffer !== 'function') {
+              return jsonResponse(request, { error: 'Please select an image file to upload.' }, 400, { noStore: true });
+            }
+            const maxAllowed = r2Bound ? MAX_R2_PHOTO_BYTES : MAX_D1_PHOTO_BYTES;
+            if (file.size > maxAllowed) {
+              const limitLabel = r2Bound ? '10 MB' : '650 KB (optimized)';
+              return jsonResponse(
+                request,
+                { error: `Photo exceeds the ${limitLabel} upload limit.` },
+                413,
+                { noStore: true }
+              );
+            }
+            const ab = await file.arrayBuffer();
+            bytes = new Uint8Array(ab);
+            if (bytes.byteLength > maxAllowed) {
+              return jsonResponse(request, { error: 'Photo exceeds upload size limit.' }, 413, { noStore: true });
+            }
+            detectedMime = detectImageMimeFromBytes(bytes);
+            if (!detectedMime) {
+              return jsonResponse(
+                request,
+                { error: 'Unsupported file format. Please upload JPG, PNG, or WebP images.' },
+                400,
+                { noStore: true }
+              );
+            }
+          } else {
+            const maxJsonUpload = r2Bound ? 14 * 1024 * 1024 : 1.2 * 1024 * 1024;
+            const parsed = await readJsonBody(request, maxJsonUpload);
+            if (parsed.error) {
+              return jsonResponse(request, { error: parsed.error }, parsed.status, { noStore: true });
+            }
+            const b = parsed.data;
+            caption = cleanSingleLine(b.caption || '', 160);
+            width = parsePositiveInt(b.width);
+            height = parsePositiveInt(b.height);
+            makePrimary = b.is_primary === true || b.is_primary === 1 || b.is_primary === '1';
+            seedLegacyUrl = cleanStr(b.seed_legacy_url || '', 500);
+
+            if (b.image_data) {
+              const rawData = String(b.image_data).trim();
+              const match = rawData.match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/);
+              if (!match) {
+                return jsonResponse(request, { error: 'Please provide a valid JPG, PNG, or WebP image.' }, 400, { noStore: true });
+              }
+              const b64Clean = match[2].replace(/\s+/g, '');
+              bytes = base64ToUint8(b64Clean);
+              const maxAllowed = r2Bound ? MAX_R2_PHOTO_BYTES : MAX_D1_PHOTO_BYTES;
+              if (bytes.byteLength > maxAllowed) {
+                return jsonResponse(
+                  request,
+                  { error: 'Photo is too large after optimization. Please choose a smaller photo.' },
+                  413,
+                  { noStore: true }
+                );
+              }
+              detectedMime = detectImageMimeFromBytes(bytes);
+              if (!detectedMime) {
+                return jsonResponse(request, { error: 'Invalid image file signature.' }, 400, { noStore: true });
+              }
+            } else if (b.image_url) {
+              const safeUrl = sanitizeImageUrl(b.image_url, '');
+              if (!safeUrl) {
+                return jsonResponse(
+                  request,
+                  { error: 'Please provide a valid https:// or /images/... photo URL.' },
+                  400,
+                  { noStore: true }
+                );
+              }
+              urlVal = safeUrl;
+            } else {
+              return jsonResponse(request, { error: 'Provide a photo file or image_url.' }, 400, { noStore: true });
+            }
+          }
+
+          // Preserve existing legacy equipment.image_url as photo #1 when starting a gallery
+          if (existingCount === 0 && seedLegacyUrl) {
+            const safeLegacy = sanitizeImageUrl(seedLegacyUrl, '');
+            const isPlaceholder = !safeLegacy || safeLegacy === '/images/categories/cta1.svg';
+            if (!isPlaceholder && safeLegacy !== urlVal) {
+              await db
+                .prepare(`
+                  INSERT INTO equipment_photos (
+                    equipment_id, storage_type, url, content_type, caption,
+                    sort_order, is_primary, file_size, updated_at
+                  ) VALUES (?, 'url', ?, 'url', '', 0, ?, 0, ?)
+                `)
+                .bind(eqId, safeLegacy, makePrimary ? 0 : 1, nowTs)
+                .run();
+              existingCount = 1;
+              nextOrder = 1;
+            }
+          }
+
+          const shouldBePrimary = makePrimary || existingCount === 0;
+          if (shouldBePrimary) {
+            await db.prepare('UPDATE equipment_photos SET is_primary = 0 WHERE equipment_id = ?').bind(eqId).run();
+          }
+
+          let insertedId = null;
+
+          if (urlVal) {
+            const info = await db
+              .prepare(`
+                INSERT INTO equipment_photos (
+                  equipment_id, storage_type, url, content_type, caption,
+                  sort_order, is_primary, width, height, file_size, updated_at
+                ) VALUES (?, 'url', ?, 'url', ?, ?, ?, ?, ?, 0, ?)
+              `)
+              .bind(eqId, urlVal, caption, nextOrder, shouldBePrimary ? 1 : 0, width, height, nowTs)
+              .run();
+            insertedId = info?.meta?.last_row_id || null;
+          } else if (r2Bound) {
+            const ext = mimeToExt(detectedMime);
+            const randHex = Array.from(crypto.getRandomValues(new Uint8Array(6)))
+              .map((n) => n.toString(16).padStart(2, '0'))
+              .join('');
+            const r2Key = `equipment/${eqId}/${nowTs}-${randHex}.${ext}`;
+            await env.MEDIA.put(r2Key, bytes, {
+              httpMetadata: {
+                contentType: detectedMime,
+                cacheControl: 'public, max-age=31536000, immutable'
+              }
+            });
+            const info = await db
+              .prepare(`
+                INSERT INTO equipment_photos (
+                  equipment_id, storage_type, r2_key, content_type, caption,
+                  sort_order, is_primary, width, height, file_size, updated_at
+                ) VALUES (?, 'r2', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              `)
+              .bind(
+                eqId,
+                r2Key,
+                detectedMime,
+                caption,
+                nextOrder,
+                shouldBePrimary ? 1 : 0,
+                width,
+                height,
+                bytes.byteLength,
+                nowTs
+              )
+              .run();
+            insertedId = info?.meta?.last_row_id || null;
+          } else {
+            const b64 = uint8ToBase64(bytes);
+            const info = await db
+              .prepare(`
+                INSERT INTO equipment_photos (
+                  equipment_id, storage_type, content_type, image_data, caption,
+                  sort_order, is_primary, width, height, file_size, updated_at
+                ) VALUES (?, 'd1', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              `)
+              .bind(
+                eqId,
+                detectedMime,
+                b64,
+                caption,
+                nextOrder,
+                shouldBePrimary ? 1 : 0,
+                width,
+                height,
+                bytes.byteLength,
+                nowTs
+              )
+              .run();
+            insertedId = info?.meta?.last_row_id || null;
+          }
+
+          const imageUrl = await syncEquipmentCoverPhoto(db, eqId);
+          const photos = await getUnitPhotos(db, eqId);
+          const createdPhoto = photos.find((p) => Number(p.id) === Number(insertedId)) || photos[photos.length - 1] || null;
+          return jsonResponse(
+            request,
+            {
+              ok: true,
+              photo: createdPhoto,
+              photos,
+              image_url: imageUrl,
+              storage_mode: r2Bound ? 'r2' : 'd1'
+            },
+            200,
+            { noStore: true }
+          );
+        }
+
+        // PATCH or DELETE /api/admin/equipment/:id/photos/:photoId
+        if (routeParts[4]) {
+          const photoId = parsePositiveInt(routeParts[4]);
+          if (!photoId) {
+            return jsonResponse(request, { error: 'Invalid photo ID.' }, 400, { noStore: true });
+          }
+          const existingPhoto = await db
+            .prepare('SELECT id, storage_type, r2_key FROM equipment_photos WHERE id = ? AND equipment_id = ?')
+            .bind(photoId, eqId)
+            .first();
+          if (!existingPhoto) {
+            return jsonResponse(request, { error: 'Photo not found.' }, 404, { noStore: true });
+          }
+
+          if (method === 'PATCH') {
+            const parsed = await readJsonBody(request, MAX_JSON_BYTES);
+            if (parsed.error) {
+              return jsonResponse(request, { error: parsed.error }, parsed.status, { noStore: true });
+            }
+            const b = parsed.data;
+            const sets = [];
+            const vals = [];
+            if (b.caption !== undefined) {
+              sets.push('caption = ?');
+              vals.push(cleanSingleLine(b.caption || '', 160));
+            }
+            if (b.is_primary === true || b.is_primary === 1 || b.is_primary === '1') {
+              await db.prepare('UPDATE equipment_photos SET is_primary = 0 WHERE equipment_id = ?').bind(eqId).run();
+              sets.push('is_primary = 1');
+            }
+            if (sets.length === 0) {
+              return jsonResponse(request, { error: 'No updatable photo fields provided.' }, 400, { noStore: true });
+            }
+            sets.push("updated_at = datetime('now')");
+            vals.push(photoId, eqId);
+            await db
+              .prepare(`UPDATE equipment_photos SET ${sets.join(', ')} WHERE id = ? AND equipment_id = ?`)
+              .bind(...vals)
+              .run();
+            const imageUrl = await syncEquipmentCoverPhoto(db, eqId);
+            const photos = await getUnitPhotos(db, eqId);
+            return jsonResponse(request, { ok: true, photos, image_url: imageUrl }, 200, { noStore: true });
+          }
+
+          if (method === 'DELETE') {
+            if (existingPhoto.storage_type === 'r2' && existingPhoto.r2_key) {
+              await deleteR2ObjectSafe(env, existingPhoto.r2_key);
+            }
+            await db
+              .prepare('DELETE FROM equipment_photos WHERE id = ? AND equipment_id = ?')
+              .bind(photoId, eqId)
+              .run();
+            const imageUrl = await syncEquipmentCoverPhoto(db, eqId);
+            const photos = await getUnitPhotos(db, eqId);
+            return jsonResponse(request, { ok: true, photos, image_url: imageUrl }, 200, { noStore: true });
+          }
+        }
+      }
+
       // PUT, PATCH, or DELETE /api/admin/equipment/:id
-      if (routeParts[0] === 'admin' && routeParts[1] === 'equipment' && routeParts[2]) {
+      if (routeParts[0] === 'admin' && routeParts[1] === 'equipment' && routeParts[2] && routeParts.length === 3) {
         const eqId = parsePositiveInt(routeParts[2]);
         if (!eqId) {
           return jsonResponse(request, { error: 'Invalid equipment ID.' }, 400, { noStore: true });
@@ -1446,16 +2078,24 @@ export async function onRequest(context) {
           if (!title) {
             return jsonResponse(request, { error: 'Equipment title is required.' }, 400, { noStore: true });
           }
+          const existingEq = await db.prepare('SELECT location, image_url FROM equipment WHERE id = ?').bind(eqId).first();
           const cat = cleanSingleLine(b.category || 'Excavators', 100);
           const status = normalizeEquipmentStatus(b.status);
+          const nextLocation = b.location !== undefined && String(b.location).trim()
+            ? cleanSingleLine(b.location, 100)
+            : (existingEq?.location || 'Manchester & Hermon, ME');
+          const nextImageUrl = b.image_url !== undefined
+            ? sanitizeImageUrl(b.image_url)
+            : (existingEq?.image_url || '/images/categories/cta1.svg');
           await db
             .prepare(`
               UPDATE equipment SET
                 title = ?, stock_number = ?, make = ?, model = ?, year = ?,
-                category = ?, subcategory = ?, vehicle_type = ?, location = ?,
+                category = ?, subcategory = ?, vehicle_type = ?, condition = ?, location = ?,
                 daily_rate = ?, weekend_rate = ?, weekly_rate = ?, monthly_rate = ?,
                 summary_specs = ?, general_info = ?, fuel_type = ?, engine = ?,
                 horsepower = ?, weight = ?, lift_capacity = ?,
+                drive = ?, transmission = ?, displacement = ?,
                 image_url = ?, status = ?, is_new = ?, is_featured = ?,
                 updated_at = datetime('now')
               WHERE id = ?
@@ -1469,7 +2109,8 @@ export async function onRequest(context) {
               cat,
               cleanSingleLine(b.subcategory || cat, 100),
               cleanSingleLine(b.vehicle_type || cat, 100),
-              cleanSingleLine(b.location || 'Manchester & Hermon, ME', 100),
+              cleanSingleLine(b.condition || 'Rental', 40),
+              nextLocation,
               parseNum(b.daily_rate),
               parseNum(b.weekend_rate),
               parseNum(b.weekly_rate),
@@ -1481,7 +2122,10 @@ export async function onRequest(context) {
               cleanSingleLine(b.horsepower || '', 60) || null,
               cleanSingleLine(b.weight || '', 60) || null,
               cleanSingleLine(b.lift_capacity || '', 60) || null,
-              sanitizeImageUrl(b.image_url),
+              cleanSingleLine(b.drive || '', 60) || null,
+              cleanSingleLine(b.transmission || '', 60) || null,
+              cleanSingleLine(b.displacement || '', 60) || null,
+              nextImageUrl,
               status,
               b.is_new === true || b.is_new === 1 || b.is_new === '1' || b.is_new === 'on' ? 1 : 0,
               b.is_featured === false || b.is_featured === 0 || b.is_featured === '0' ? 0 : 1,
@@ -1492,6 +2136,17 @@ export async function onRequest(context) {
         }
 
         if (method === 'DELETE') {
+          await ensureEquipmentPhotosTable(db);
+          const { results: eqPhotos } = await db
+            .prepare('SELECT storage_type, r2_key FROM equipment_photos WHERE equipment_id = ?')
+            .bind(eqId)
+            .all();
+          for (const p of eqPhotos || []) {
+            if (p.storage_type === 'r2' && p.r2_key) {
+              await deleteR2ObjectSafe(env, p.r2_key);
+            }
+          }
+          await db.prepare('DELETE FROM equipment_photos WHERE equipment_id = ?').bind(eqId).run();
           await db.prepare('DELETE FROM equipment WHERE id = ?').bind(eqId).run();
           return jsonResponse(request, { ok: true }, 200, { noStore: true });
         }

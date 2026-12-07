@@ -98,6 +98,27 @@ CREATE TABLE category_images (
   updated_at TEXT DEFAULT (datetime('now'))
 );
 
+DROP TABLE IF EXISTS equipment_photos;
+CREATE TABLE equipment_photos (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  equipment_id INTEGER NOT NULL,
+  storage_type TEXT NOT NULL DEFAULT 'd1', -- 'r2', 'd1', or 'url'
+  r2_key TEXT,
+  url TEXT,
+  content_type TEXT NOT NULL DEFAULT 'image/webp',
+  image_data TEXT,
+  caption TEXT DEFAULT '',
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  is_primary INTEGER NOT NULL DEFAULT 0,
+  width INTEGER,
+  height INTEGER,
+  file_size INTEGER DEFAULT 0,
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE INDEX idx_equipment_photos_eq ON equipment_photos(equipment_id, sort_order, id);
+
 DROP TABLE IF EXISTS analytics_events;
 CREATE TABLE analytics_events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

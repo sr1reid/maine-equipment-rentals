@@ -82,12 +82,12 @@ const state = {
   adminLeadsLoaded: false,
   adminSearch: '',
   adminCategory: '',
-  adminBranch: '',
   adminStatus: '',
   adminSort: 'featured',
   adminPage: 1,
   adminPerPage: 25,
   adminSelectedIds: [],
+  adminStorageStatus: null,
   adminLeadSearch: '',
   adminLeadStatus: '',
   adminLeadType: '',
@@ -824,15 +824,20 @@ function renderUnitCard(unit) {
   if (unit.engine) specRows.push(['Engine:', unit.engine]);
   if (unit.drive) specRows.push(['Drive:', unit.drive]);
 
+  const galleryPhotos = getUnitGalleryPhotos(unit);
+  const coverUrl = galleryPhotos[0]?.url || sanitizeUrl(unit.image_url, '/images/categories/cta1.svg');
+  const photoCount = galleryPhotos.length;
+
   return `
     <article class="unit-card" data-unit-id="${unit.id}">
       <div class="unit-media-col">
         <a href="${detailUrl}" data-nav="${detailUrl}" class="unit-img-wrap">
           ${unit.is_new ? '<span class="unit-badge-new">New</span>' : ''}
           <span class="unit-badge-branch">${escapeHtml(unit.location || 'Manchester & Hermon')}</span>
+          ${photoCount > 1 ? `<span class="unit-photo-count-badge" title="${photoCount} photos available">📷 ${photoCount}</span>` : ''}
           <img
-            src="${escapeHtml(sanitizeUrl(unit.image_url, '/images/categories/cta1.svg'))}"
-            alt="${escapeHtml(unit.title)} ${escapeHtml(unit.location)} Maine"
+            src="${escapeHtml(coverUrl)}"
+            alt="${escapeHtml(unit.title)} Maine"
             loading="lazy"
             data-fallback-equipment="1"
           />
@@ -988,7 +993,114 @@ function bindInventoryEvents() {
   bindLeadButtons();
 }
 
-// 3. EQUIPMENT DETAIL VIEW (Matches step_49_media_0.png)
+function getUnitGalleryPhotos(unit) {
+  if (!unit) return [{ id: null, url: '/images/categories/cta1.svg', caption: '', is_primary: true }];
+  if (Array.isArray(unit.photos) && unit.photos.length > 0) {
+    return unit.photos.map((p, idx) => ({
+      ...p,
+      url: sanitizeUrl(p.url, '/images/categories/cta1.svg'),
+      caption: p.caption || '',
+      is_primary: idx === 0 ? true : Boolean(p.is_primary)
+    }));
+  }
+  return [
+    {
+      id: null,
+      url: sanitizeUrl(unit.image_url, '/images/categories/cta1.svg'),
+      caption: '',
+      is_primary: true
+    }
+  ];
+}
+
+function openPhotoLightbox(photos, startIndex = 0, unitTitle = '') {
+  if (!Array.isArray(photos) || photos.length === 0) return;
+  let idx = Math.max(0, Math.min(startIndex, photos.length - 1));
+
+  const existing = document.getElementById('mer-photo-lightbox');
+  if (existing) existing.remove();
+
+  const overlay = document.createElement('div');
+  overlay.id = 'mer-photo-lightbox';
+  overlay.className = 'mer-lightbox';
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-modal', 'true');
+  overlay.setAttribute('aria-label', unitTitle ? `${unitTitle} photo viewer` : 'Photo viewer');
+
+  const renderLightbox = () => {
+    const p = photos[idx] || photos[0];
+    const hasMulti = photos.length > 1;
+    overlay.innerHTML = `
+      <div class="mer-lightbox-topbar">
+        <div class="mer-lightbox-title">
+          <strong>${escapeHtml(unitTitle || 'Equipment Photo')}</strong>
+          ${hasMulti ? `<span class="mer-lightbox-counter">${idx + 1} / ${photos.length}</span>` : ''}
+        </div>
+        <button type="button" class="mer-lightbox-close" id="mer-lb-close" aria-label="Close photo viewer">&times;</button>
+      </div>
+      <div class="mer-lightbox-stage">
+        ${hasMulti ? `<button type="button" class="mer-lightbox-nav mer-lightbox-nav--prev" id="mer-lb-prev" aria-label="Previous photo">&#8249;</button>` : ''}
+        <img src="${escapeHtml(p.url)}" alt="${escapeHtml(p.caption || unitTitle || 'Equipment photo')}" class="mer-lightbox-img" data-fallback-equipment="1" />
+        ${hasMulti ? `<button type="button" class="mer-lightbox-nav mer-lightbox-nav--next" id="mer-lb-next" aria-label="Next photo">&#8250;</button>` : ''}
+      </div>
+      ${p.caption ? `<div class="mer-lightbox-caption">${escapeHtml(p.caption)}</div>` : ''}
+      ${hasMulti ? `
+        <div class="mer-lightbox-thumbs">
+          ${photos.map((item, i) => `
+            <button type="button" class="mer-lightbox-thumb ${i === idx ? 'active' : ''}" data-lb-idx="${i}" aria-label="View photo ${i + 1}">
+              <img src="${escapeHtml(item.url)}" alt="" data-fallback-equipment="1" />
+            </button>
+          `).join('')}
+        </div>
+      ` : ''}
+    `;
+
+    const closeBtn = overlay.querySelector('#mer-lb-close');
+    if (closeBtn) closeBtn.addEventListener('click', close);
+    const prevBtn = overlay.querySelector('#mer-lb-prev');
+    if (prevBtn) prevBtn.addEventListener('click', () => { idx = (idx - 1 + photos.length) % photos.length; renderLightbox(); });
+    const nextBtn = overlay.querySelector('#mer-lb-next');
+    if (nextBtn) nextBtn.addEventListener('click', () => { idx = (idx + 1) % photos.length; renderLightbox(); });
+    overlay.querySelectorAll('[data-lb-idx]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        idx = Number(btn.getAttribute('data-lb-idx')) || 0;
+        renderLightbox();
+      });
+    });
+  };
+
+  const onKeyDown = (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      close();
+    } else if (photos.length > 1 && e.key === 'ArrowLeft') {
+      e.preventDefault();
+      idx = (idx - 1 + photos.length) % photos.length;
+      renderLightbox();
+    } else if (photos.length > 1 && e.key === 'ArrowRight') {
+      e.preventDefault();
+      idx = (idx + 1) % photos.length;
+      renderLightbox();
+    }
+  };
+
+  const close = () => {
+    document.removeEventListener('keydown', onKeyDown);
+    overlay.remove();
+  };
+
+  overlay.addEventListener('click', (e) => {
+    if (e.target === overlay || e.target.classList.contains('mer-lightbox-stage')) {
+      close();
+    }
+  });
+
+  document.addEventListener('keydown', onKeyDown);
+  document.body.appendChild(overlay);
+  renderLightbox();
+}
+
+// 3. EQUIPMENT DETAIL VIEW (Matches step_49_media_0.png + Multi-Photo Gallery)
 function renderDetailView(idOrOid) {
   const unit = state.equipment.find(
     (u) => String(u.id) === String(idOrOid) || String(u.legacy_oid) === String(idOrOid)
@@ -999,6 +1111,24 @@ function renderDetailView(idOrOid) {
   }
 
   document.title = `${unit.title} ${unit.stock_number || ''} | Maine Equipment Rentals`;
+  const photos = getUnitGalleryPhotos(unit);
+  const firstPhoto = photos[0];
+  const hasMulti = photos.length > 1;
+
+  const extraSpecs = [
+    ['Make', unit.make],
+    ['Model', unit.model],
+    ['Year', unit.year],
+    ['Stock #', unit.stock_number],
+    ['Fuel Type', unit.fuel_type],
+    ['Engine', unit.engine],
+    ['Horsepower', unit.horsepower],
+    ['Operating Weight', unit.weight],
+    ['Lift / Load Capacity', unit.lift_capacity],
+    ['Drive', unit.drive],
+    ['Transmission', unit.transmission],
+    ['Displacement', unit.displacement]
+  ].filter(([, val]) => val !== null && val !== undefined && String(val).trim() !== '');
 
   return `
     <div class="page-container">
@@ -1009,12 +1139,38 @@ function renderDetailView(idOrOid) {
       <p class="detail-subspecs">${escapeHtml(unit.summary_specs || '')}</p>
 
       <div class="detail-main-grid">
-        <div class="detail-photo-box">
-          <img
-            src="${escapeHtml(sanitizeUrl(unit.image_url, '/images/categories/cta1.svg'))}"
-            alt="${escapeHtml(unit.title)}"
-            data-fallback-equipment="1"
-          />
+        <div class="detail-gallery" data-detail-unit-id="${unit.id}">
+          <div class="detail-photo-box">
+            <img
+              id="detail-main-photo"
+              src="${escapeHtml(firstPhoto.url)}"
+              alt="${escapeHtml(firstPhoto.caption || unit.title)}"
+              data-fallback-equipment="1"
+              title="Click to view full size"
+            />
+            ${hasMulti ? `
+              <button type="button" class="detail-gallery-arrow detail-gallery-arrow--prev" id="detail-photo-prev" aria-label="Previous photo">&#8249;</button>
+              <button type="button" class="detail-gallery-arrow detail-gallery-arrow--next" id="detail-photo-next" aria-label="Next photo">&#8250;</button>
+              <span class="detail-gallery-counter" id="detail-photo-counter">1 / ${photos.length}</span>
+            ` : ''}
+            <button type="button" class="detail-gallery-zoom" id="detail-photo-zoom" aria-label="View full screen" title="View full size">⤢ Full Screen</button>
+          </div>
+          <div class="detail-photo-caption" id="detail-photo-caption" style="${firstPhoto.caption ? '' : 'display:none;'}">${escapeHtml(firstPhoto.caption || '')}</div>
+          ${hasMulti ? `
+            <div class="detail-thumbs-strip" id="detail-thumbs-strip" role="listbox" aria-label="Unit photos">
+              ${photos.map((p, idx) => `
+                <button
+                  type="button"
+                  class="detail-thumb-btn ${idx === 0 ? 'active' : ''}"
+                  data-detail-thumb="${idx}"
+                  aria-label="Photo ${idx + 1}${p.caption ? `: ${escapeHtml(p.caption)}` : ''}"
+                  aria-selected="${idx === 0 ? 'true' : 'false'}"
+                >
+                  <img src="${escapeHtml(p.url)}" alt="${escapeHtml(p.caption || `${unit.title} photo ${idx + 1}`)}" loading="lazy" data-fallback-equipment="1" />
+                </button>
+              `).join('')}
+            </div>
+          ` : ''}
         </div>
 
         <div>
@@ -1061,12 +1217,22 @@ function renderDetailView(idOrOid) {
 
       <div class="detail-tab-panel" id="detail-general-info">
         <div class="unit-general-info-content" style="white-space: pre-line; line-height: 1.75; font-size: 15px; color: #222; padding: 6px 4px;">${escapeHtml(unit.general_info || 'No Description is Available for this Unit')}</div>
+        ${extraSpecs.length > 0 ? `
+          <div class="detail-specs-grid">
+            ${extraSpecs.map(([k, v]) => `
+              <div class="detail-spec-item">
+                <span>${escapeHtml(k)}</span>
+                <strong>${escapeHtml(String(v))}</strong>
+              </div>
+            `).join('')}
+          </div>
+        ` : ''}
       </div>
     </div>
   `;
 }
 
-function bindDetailEvents() {
+function bindDetailEvents(idOrOid) {
   const backBtn = document.getElementById('detail-back-btn');
   if (backBtn) {
     backBtn.addEventListener('click', () => {
@@ -1077,6 +1243,55 @@ function bindDetailEvents() {
   if (printBtn) {
     printBtn.addEventListener('click', () => window.print());
   }
+
+  const unit = state.equipment.find(
+    (u) => String(u.id) === String(idOrOid) || String(u.legacy_oid) === String(idOrOid)
+  ) || state.equipment[0];
+
+  if (unit) {
+    const photos = getUnitGalleryPhotos(unit);
+    let activeIdx = 0;
+    const mainImg = document.getElementById('detail-main-photo');
+    const counterEl = document.getElementById('detail-photo-counter');
+    const captionEl = document.getElementById('detail-photo-caption');
+
+    const setActivePhoto = (nextIdx) => {
+      if (!photos.length) return;
+      activeIdx = ((nextIdx % photos.length) + photos.length) % photos.length;
+      const p = photos[activeIdx];
+      if (mainImg) {
+        mainImg.src = p.url;
+        mainImg.alt = p.caption || unit.title;
+      }
+      if (counterEl) counterEl.textContent = `${activeIdx + 1} / ${photos.length}`;
+      if (captionEl) {
+        if (p.caption) {
+          captionEl.textContent = p.caption;
+          captionEl.style.display = '';
+        } else {
+          captionEl.textContent = '';
+          captionEl.style.display = 'none';
+        }
+      }
+      document.querySelectorAll('[data-detail-thumb]').forEach((btn) => {
+        const isAct = Number(btn.getAttribute('data-detail-thumb')) === activeIdx;
+        btn.classList.toggle('active', isAct);
+        btn.setAttribute('aria-selected', isAct ? 'true' : 'false');
+      });
+    };
+
+    const prevBtn = document.getElementById('detail-photo-prev');
+    const nextBtn = document.getElementById('detail-photo-next');
+    const zoomBtn = document.getElementById('detail-photo-zoom');
+    if (prevBtn) prevBtn.addEventListener('click', () => setActivePhoto(activeIdx - 1));
+    if (nextBtn) nextBtn.addEventListener('click', () => setActivePhoto(activeIdx + 1));
+    if (zoomBtn) zoomBtn.addEventListener('click', () => openPhotoLightbox(photos, activeIdx, unit.title));
+    if (mainImg) mainImg.addEventListener('click', () => openPhotoLightbox(photos, activeIdx, unit.title));
+    document.querySelectorAll('[data-detail-thumb]').forEach((btn) => {
+      btn.addEventListener('click', () => setActivePhoto(Number(btn.getAttribute('data-detail-thumb')) || 0));
+    });
+  }
+
   bindLeadButtons();
 }
 
@@ -2239,19 +2454,17 @@ function statusClassSuffix(st) {
 function getFilteredAdminEquipment() {
   const q = (state.adminSearch || '').trim().toLowerCase();
   const cat = (state.adminCategory || '').trim().toLowerCase();
-  const branch = (state.adminBranch || '').trim().toLowerCase();
   const status = (state.adminStatus || '').trim().toLowerCase();
 
   let list = state.equipment.filter((u) => {
     if (q) {
-      const hay = [u.title, u.make, u.model, u.category, u.stock_number, u.location, u.summary_specs]
+      const hay = [u.title, u.make, u.model, u.category, u.stock_number, u.summary_specs]
         .filter(Boolean)
         .join(' ')
         .toLowerCase();
       if (!hay.includes(q)) return false;
     }
     if (cat && (u.category || '').trim().toLowerCase() !== cat) return false;
-    if (branch && !(u.location || '').toLowerCase().includes(branch)) return false;
     if (status && normalizeUnitStatus(u.status).toLowerCase() !== status) return false;
     return true;
   });
@@ -2295,8 +2508,9 @@ function getFilteredAdminLeads() {
 function exportEquipmentCsv(items) {
   const headers = [
     'id', 'stock_number', 'title', 'make', 'model', 'year', 'category',
-    'location', 'status', 'daily_rate', 'weekend_rate', 'weekly_rate',
-    'monthly_rate', 'fuel_type', 'horsepower', 'weight', 'summary_specs'
+    'status', 'daily_rate', 'weekend_rate', 'weekly_rate',
+    'monthly_rate', 'fuel_type', 'engine', 'horsepower', 'weight',
+    'lift_capacity', 'summary_specs', 'photo_count'
   ];
   const csvRows = [headers.join(',')];
   for (const u of items) {
@@ -3025,6 +3239,131 @@ function compressImageFileToDataUrl(file, maxWidth = 960, quality = 0.84) {
   });
 }
 
+function formatByteSize(bytes) {
+  const n = Number(bytes || 0);
+  if (!n) return '';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function canvasToBlobAsync(canvas, mime, quality) {
+  return new Promise((resolve) => {
+    canvas.toBlob((blob) => resolve(blob), mime, quality);
+  });
+}
+
+async function decodeImageSource(file) {
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+      return {
+        source: bitmap,
+        width: bitmap.width,
+        height: bitmap.height,
+        cleanup: () => { try { bitmap.close(); } catch { /* ignore */ } }
+      };
+    } catch {
+      // fall through to Image()
+    }
+  }
+  return new Promise((resolve, reject) => {
+    const objUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      resolve({
+        source: img,
+        width: img.naturalWidth || img.width,
+        height: img.naturalHeight || img.height,
+        cleanup: () => URL.revokeObjectURL(objUrl)
+      });
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objUrl);
+      reject(new Error(`Could not decode "${file.name || 'image'}". Please use JPG, PNG, or WebP.`));
+    };
+    img.src = objUrl;
+  });
+}
+
+async function optimizeUnitPhotoFile(file, { storageMode = 'd1' } = {}) {
+  const isR2 = storageMode === 'r2';
+  const maxEdge = isR2 ? 2048 : 1600;
+  const maxBytes = isR2 ? 8 * 1024 * 1024 : 580 * 1024;
+  const decoded = await decodeImageSource(file);
+
+  try {
+    const longest = Math.max(decoded.width, decoded.height);
+    const scale = longest > maxEdge ? maxEdge / longest : 1;
+    let w = Math.max(1, Math.round(decoded.width * scale));
+    let h = Math.max(1, Math.round(decoded.height * scale));
+
+    // If R2 is active and the original file is already high-res WebP/JPEG/PNG within bounds, keep original quality
+    const supportedDirect = new Set(['image/jpeg', 'image/png', 'image/webp']);
+    if (isR2 && scale === 1 && supportedDirect.has(file.type) && file.size <= maxBytes) {
+      return {
+        blob: file,
+        filename: file.name || `photo.${file.type === 'image/png' ? 'png' : file.type === 'image/webp' ? 'webp' : 'jpg'}`,
+        width: w,
+        height: h,
+        contentType: file.type,
+        fileSize: file.size
+      };
+    }
+
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    const renderAt = async (tw, th, mime, q) => {
+      canvas.width = tw;
+      canvas.height = th;
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.clearRect(0, 0, tw, th);
+      ctx.drawImage(decoded.source, 0, 0, tw, th);
+      return canvasToBlobAsync(canvas, mime, q);
+    };
+
+    // Prefer modern WebP for superior high-res quality per KB, with JPEG fallback
+    let preferredMime = 'image/webp';
+    let blob = await renderAt(w, h, preferredMime, isR2 ? 0.90 : 0.88);
+    if (!blob || blob.type !== 'image/webp') {
+      preferredMime = 'image/jpeg';
+      blob = await renderAt(w, h, preferredMime, isR2 ? 0.90 : 0.88);
+    }
+
+    // Step quality down gently only if needed to fit within storage limit
+    const qualities = [0.84, 0.78, 0.72, 0.65];
+    for (const q of qualities) {
+      if (blob && blob.size <= maxBytes) break;
+      blob = await renderAt(w, h, preferredMime, q);
+    }
+
+    // If still above limit (e.g. very high-detail photo in D1 mode), scale down slightly
+    if (blob && blob.size > maxBytes) {
+      w = Math.max(1, Math.round(w * 0.8));
+      h = Math.max(1, Math.round(h * 0.8));
+      blob = await renderAt(w, h, preferredMime, 0.78);
+    }
+
+    if (!blob) {
+      throw new Error('Image processing failed in browser.');
+    }
+
+    const ext = preferredMime === 'image/webp' ? 'webp' : 'jpg';
+    const baseName = (file.name || 'unit-photo').replace(/\.[^.]+$/, '');
+    return {
+      blob,
+      filename: `${baseName}.${ext}`,
+      width: w,
+      height: h,
+      contentType: blob.type || preferredMime,
+      fileSize: blob.size
+    };
+  } finally {
+    decoded.cleanup();
+  }
+}
+
 function renderAdminTilesTab() {
   const q = (state.adminTileSearch || '').trim().toLowerCase();
   const filterMode = state.adminTileFilter || '';
@@ -3355,7 +3694,7 @@ function renderAdminInventoryTab() {
 
   const selectedSet = new Set(state.adminSelectedIds.map(String));
   const allPageSelected = pageItems.length > 0 && pageItems.every((u) => selectedSet.has(String(u.id)));
-  const hasFilters = Boolean(state.adminSearch || state.adminCategory || state.adminBranch || state.adminStatus);
+  const hasFilters = Boolean(state.adminSearch || state.adminCategory || state.adminStatus);
 
   return `
     <div class="admin-panel">
@@ -3372,11 +3711,6 @@ function renderAdminInventoryTab() {
             <select id="admin-eq-cat" class="admin-select" aria-label="Filter by category">
               <option value="">All Categories</option>
               ${allCategories.map((c) => `<option value="${escapeHtml(c)}" ${state.adminCategory === c ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}
-            </select>
-            <select id="admin-eq-branch" class="admin-select" aria-label="Filter by branch">
-              <option value="">All Branches</option>
-              <option value="Manchester" ${state.adminBranch === 'Manchester' ? 'selected' : ''}>Manchester</option>
-              <option value="Hermon" ${state.adminBranch === 'Hermon' ? 'selected' : ''}>Hermon</option>
             </select>
             <select id="admin-eq-status" class="admin-select" aria-label="Filter by status">
               <option value="">All Statuses</option>
@@ -3410,12 +3744,6 @@ function renderAdminInventoryTab() {
             <button type="button" class="admin-btn admin-btn--sm" data-bulk-status="Available">Mark Available</button>
             <button type="button" class="admin-btn admin-btn--sm" data-bulk-status="On Rent">Mark On Rent</button>
             <button type="button" class="admin-btn admin-btn--sm" data-bulk-status="Maintenance">Mark Maintenance</button>
-            <select id="admin-bulk-branch-select" class="admin-select" style="padding:4px 8px;font-size:12px;">
-              <option value="">Move Branch...</option>
-              <option value="Manchester, ME">Manchester, ME</option>
-              <option value="Hermon, ME">Hermon, ME</option>
-              <option value="Manchester & Hermon, ME">Both Branches</option>
-            </select>
             <button type="button" class="admin-btn admin-btn--sm" id="admin-clear-sel-btn">Deselect</button>
           </div>
         </div>
@@ -3429,7 +3757,6 @@ function renderAdminInventoryTab() {
               <th style="width:36px;" title="Featured on catalog">★</th>
               <th>Unit</th>
               <th>Category</th>
-              <th>Branch</th>
               <th>Daily</th>
               <th>Weekend</th>
               <th>Weekly</th>
@@ -3441,13 +3768,15 @@ function renderAdminInventoryTab() {
           <tbody>
             ${pageItems.length === 0 ? `
               <tr>
-                <td colspan="11" style="text-align:center;padding:36px;color:#64748b;">
+                <td colspan="10" style="text-align:center;padding:36px;color:#64748b;">
                   No equipment units match your current filters.
                 </td>
               </tr>
             ` : pageItems.map((u) => {
               const st = normalizeUnitStatus(u.status);
-              const imgUrl = sanitizeUrl(u.image_url, '/images/categories/cta1.svg');
+              const gallery = getUnitGalleryPhotos(u);
+              const imgUrl = gallery[0]?.url || sanitizeUrl(u.image_url, '/images/categories/cta1.svg');
+              const photoCount = Array.isArray(u.photos) && u.photos.length > 0 ? u.photos.length : (u.photo_count || 1);
               return `
                 <tr>
                   <td>
@@ -3460,17 +3789,19 @@ function renderAdminInventoryTab() {
                   </td>
                   <td>
                     <div class="admin-unit-cell">
-                      <img src="${escapeHtml(imgUrl)}" alt="" class="admin-unit-thumb" loading="lazy" data-fallback-equipment="1" />
+                      <button type="button" class="admin-unit-thumb-btn" data-photos-eq="${escapeHtml(u.id)}" title="Manage photos for ${escapeHtml(u.title)}">
+                        <img src="${escapeHtml(imgUrl)}" alt="" class="admin-unit-thumb" loading="lazy" data-fallback-equipment="1" />
+                        ${photoCount > 1 ? `<span class="admin-thumb-count">${photoCount}</span>` : ''}
+                      </button>
                       <div>
                         <div class="admin-unit-title">${escapeHtml(u.title)}</div>
                         <div class="admin-unit-sub">
-                          ${u.stock_number ? `<strong>#${escapeHtml(u.stock_number)}</strong> · ` : ''}${escapeHtml(u.make || '')}${u.summary_specs ? ` · ${escapeHtml(u.summary_specs).slice(0, 52)}` : ''}
+                          ${u.stock_number ? `<strong>#${escapeHtml(u.stock_number)}</strong> · ` : ''}${escapeHtml(u.make || '')}${u.summary_specs ? ` · ${escapeHtml(u.summary_specs).slice(0, 62)}` : ''}
                         </div>
                       </div>
                     </div>
                   </td>
                   <td><span class="admin-cat-chip">${escapeHtml(u.category)}</span></td>
-                  <td style="white-space:nowrap;">${escapeHtml(u.location || 'Both')}</td>
                   <td class="admin-rate-cell"><strong>$${fmtMoney(u.daily_rate)}</strong></td>
                   <td class="admin-rate-cell">$${fmtMoney(u.weekend_rate)}</td>
                   <td class="admin-rate-cell"><strong>$${fmtMoney(u.weekly_rate)}</strong></td>
@@ -3487,6 +3818,7 @@ function renderAdminInventoryTab() {
                   <td>
                     <div class="admin-row-actions">
                       <button type="button" class="admin-btn admin-btn--dark admin-btn--sm" data-edit-eq="${escapeHtml(u.id)}">Edit</button>
+                      <button type="button" class="admin-btn admin-btn--sm" data-photos-eq="${escapeHtml(u.id)}" title="Manage unit photos">📷${photoCount > 1 ? ` ${photoCount}` : ''}</button>
                       <button type="button" class="admin-btn admin-btn--sm" data-dup-eq="${escapeHtml(u.id)}" title="Duplicate unit">Copy</button>
                       <a href="/inventory/${escapeHtml(u.id)}" data-nav="/inventory/${escapeHtml(u.id)}" class="admin-btn admin-btn--sm" title="View on website">View</a>
                       <button type="button" class="admin-btn admin-btn--danger admin-btn--sm" data-del-eq="${escapeHtml(u.id)}" title="Delete unit">✕</button>
@@ -3556,7 +3888,6 @@ function bindAdminInventoryEvents(root) {
     }
   };
   bindSelectFilter('admin-eq-cat', 'adminCategory');
-  bindSelectFilter('admin-eq-branch', 'adminBranch');
   bindSelectFilter('admin-eq-status', 'adminStatus');
   bindSelectFilter('admin-eq-sort', 'adminSort');
 
@@ -3565,7 +3896,6 @@ function bindAdminInventoryEvents(root) {
     clearBtn.addEventListener('click', () => {
       state.adminSearch = '';
       state.adminCategory = '';
-      state.adminBranch = '';
       state.adminStatus = '';
       state.adminPage = 1;
       rerenderTab();
@@ -3658,30 +3988,6 @@ function bindAdminInventoryEvents(root) {
     });
   });
 
-  const bulkBranchSel = document.getElementById('admin-bulk-branch-select');
-  if (bulkBranchSel) {
-    bulkBranchSel.addEventListener('change', async () => {
-      const loc = bulkBranchSel.value;
-      const ids = state.adminSelectedIds.map(Number).filter(Boolean);
-      if (!loc || !ids.length) return;
-      const res = await adminFetch('/api/admin/equipment/bulk', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ids, location: loc })
-      });
-      if (res.ok) {
-        state.equipment.forEach((u) => {
-          if (ids.includes(Number(u.id))) u.location = loc;
-        });
-        state.adminSelectedIds = [];
-        renderAdminShell(root);
-        showAdminToast(`Moved ${ids.length} unit${ids.length === 1 ? '' : 's'} to ${loc}.`);
-      } else {
-        showAdminToast('Bulk branch move failed.', true);
-      }
-    });
-  }
-
   // Inline 1-click status change
   document.querySelectorAll('[data-inline-status]').forEach((sel) => {
     sel.addEventListener('change', async () => {
@@ -3726,12 +4032,20 @@ function bindAdminInventoryEvents(root) {
     });
   });
 
-  // Edit / Duplicate / Delete buttons
+  // Edit / Photos / Duplicate / Delete buttons
   document.querySelectorAll('[data-edit-eq]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const id = btn.getAttribute('data-edit-eq');
       const unit = state.equipment.find((u) => String(u.id) === String(id));
-      openAdminEquipmentModal(unit, root);
+      openAdminEquipmentModal(unit, root, { initialTab: 'details' });
+    });
+  });
+
+  document.querySelectorAll('[data-photos-eq]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.getAttribute('data-photos-eq');
+      const unit = state.equipment.find((u) => String(u.id) === String(id));
+      openAdminEquipmentModal(unit, root, { initialTab: 'photos' });
     });
   });
 
@@ -3740,8 +4054,8 @@ function bindAdminInventoryEvents(root) {
       const id = btn.getAttribute('data-dup-eq');
       const unit = state.equipment.find((u) => String(u.id) === String(id));
       if (!unit) return;
-      const clone = { ...unit, id: null, title: `${unit.title} (Copy)`, stock_number: '' };
-      openAdminEquipmentModal(clone, root, { forceCreate: true });
+      const clone = { ...unit, id: null, photos: [], title: `${unit.title} (Copy)`, stock_number: '' };
+      openAdminEquipmentModal(clone, root, { forceCreate: true, initialTab: 'details' });
     });
   });
 
@@ -3749,7 +4063,7 @@ function bindAdminInventoryEvents(root) {
     btn.addEventListener('click', async () => {
       const id = btn.getAttribute('data-del-eq');
       const unit = state.equipment.find((u) => String(u.id) === String(id));
-      if (!confirm(`Delete "${unit ? unit.title : id}" from inventory? This cannot be undone.`)) return;
+      if (!confirm(`Delete "${unit ? unit.title : id}" from inventory? This will also delete its uploaded photos and cannot be undone.`)) return;
       const res = await adminFetch(`/api/admin/equipment/${id}`, { method: 'DELETE' });
       if (res.ok) {
         state.adminSelectedIds = state.adminSelectedIds.filter((sid) => String(sid) !== String(id));
@@ -3772,7 +4086,7 @@ function bindAdminInventoryEvents(root) {
   }
 }
 
-function openAdminEquipmentModal(unit, root, { forceCreate = false } = {}) {
+function openAdminEquipmentModal(unit, root, { forceCreate = false, initialTab = 'details' } = {}) {
   const dialog = document.getElementById('admin-eq-modal');
   const titleEl = document.getElementById('admin-eq-modal-title');
   const bodyEl = document.getElementById('admin-eq-modal-body');
@@ -3780,176 +4094,1078 @@ function openAdminEquipmentModal(unit, root, { forceCreate = false } = {}) {
   titleEl.textContent = isEdit ? `Edit Unit: ${unit.title}` : 'Add New Rental Equipment';
 
   const u = unit || {
-    title: '', make: 'Wacker Neuson', model: '', year: '', category: 'Excavators', vehicle_type: 'Excavator',
-    stock_number: '', location: 'Manchester & Hermon, ME', daily_rate: 250, weekend_rate: 375, weekly_rate: 850, monthly_rate: 2200,
+    title: '', make: 'Wacker Neuson', model: '', year: '', category: 'Excavators', subcategory: '', vehicle_type: 'Excavator',
+    condition: 'Rental', stock_number: '', daily_rate: 250, weekend_rate: 375, weekly_rate: 850, monthly_rate: 2200,
     summary_specs: '', general_info: '', fuel_type: 'Diesel', engine: '', horsepower: '', weight: '', lift_capacity: '',
-    image_url: '/images/categories/cta1.svg', status: 'Available', is_new: 0, is_featured: 1
+    drive: '', transmission: '', displacement: '',
+    image_url: '/images/categories/cta1.svg', photos: [], status: 'Available', is_new: 0, is_featured: 1
   };
   const currentStatus = normalizeUnitStatus(u.status);
-  const previewSrc = sanitizeUrl(u.image_url, '/images/categories/cta1.svg');
+  const allCategories = [...new Set([
+    ...HOMEPAGE_CATEGORIES.map((c) => c.label),
+    ...(u.category ? [u.category] : [])
+  ])];
+  const allMakes = [...new Set([
+    ...BRAND_PARTNERS.map((b) => b.name),
+    ...state.equipment.map((e) => e.make).filter(Boolean)
+  ])].sort((a, b) => a.localeCompare(b));
+
+  // Fleet photos for optional quick picker
+  const fleetPhotoChoices = (() => {
+    const seen = new Set();
+    const sameCat = state.equipment.filter((e) => e.category === u.category && e.image_url && !e.image_url.endsWith('.svg'));
+    const others = state.equipment.filter((e) => e.category !== u.category && e.image_url && !e.image_url.endsWith('.svg'));
+    return [...sameCat, ...others]
+      .filter((e) => {
+        const url = sanitizeUrl(e.image_url, '');
+        if (!url || seen.has(url)) return false;
+        seen.add(url);
+        return true;
+      })
+      .slice(0, 18);
+  })();
+
+  // Editor photo state (for existing units, synced live with API; for new units, queued until save)
+  let activeTab = ['details', 'photos', 'specs'].includes(initialTab) ? initialTab : 'details';
+  let storageInfo = state.adminStorageStatus || {
+    mode: 'd1',
+    r2_bound: false,
+    max_photo_bytes: 650 * 1024,
+    max_photos_per_unit: 20,
+    stats: null
+  };
+  let unitPhotos = isEdit && Array.isArray(u.photos) ? u.photos.map((p) => ({ ...p })) : [];
+  let legacyUrl = (() => {
+    const raw = sanitizeUrl(u.image_url, '');
+    if (!raw || raw === '/images/categories/cta1.svg') return '';
+    return raw;
+  })();
+  let legacyDismissed = false;
+  let queuedPhotos = []; // For new unit creation: { tempId, kind: 'file'|'url', blob?, filename?, url, previewUrl, caption, width, height, fileSize, is_primary }
+  if (!isEdit && legacyUrl) {
+    queuedPhotos.push({
+      tempId: `q_${Date.now()}_0`,
+      kind: 'url',
+      url: legacyUrl,
+      previewUrl: legacyUrl,
+      caption: '',
+      width: null,
+      height: null,
+      fileSize: 0,
+      is_primary: true
+    });
+  }
+  const objectUrlsToRevoke = [];
+  let isUploadingPhotos = false;
+  let photosDirty = false;
+  let dragFromIdx = null;
+  let fleetPickerOpen = false;
+
+  const getDisplayPhotos = () => {
+    if (!isEdit) {
+      return queuedPhotos.map((p, idx) => ({
+        ...p,
+        id: p.tempId,
+        url: p.previewUrl || p.url,
+        is_primary: idx === 0,
+        isQueued: true
+      }));
+    }
+    if (unitPhotos.length > 0) {
+      return unitPhotos.map((p, idx) => ({ ...p, is_primary: idx === 0 || Boolean(p.is_primary) }));
+    }
+    if (legacyUrl && !legacyDismissed) {
+      return [{
+        id: '__legacy__',
+        url: legacyUrl,
+        caption: '',
+        is_primary: true,
+        isLegacy: true,
+        storage_type: 'url',
+        file_size: 0
+      }];
+    }
+    return [];
+  };
+
+  const getCurrentCoverUrl = () => {
+    const list = getDisplayPhotos();
+    if (list.length > 0) return list[0].url;
+    return '/images/categories/cta1.svg';
+  };
+
+  dialog.classList.add('mer-modal--wide');
 
   bodyEl.innerHTML = `
-    <form id="admin-eq-form">
-      <div class="admin-modal-preview">
-        <img id="admin-eq-img-preview" src="${escapeHtml(previewSrc)}" alt="Unit preview" data-fallback-equipment="1" />
-        <div style="flex:1;">
-          <div style="font-weight:700;font-size:13px;color:#0f172a;margin-bottom:4px;">Equipment Photo URL</div>
-          <input type="text" id="admin-eq-img-input" name="image_url" class="ds-input" value="${escapeHtml(u.image_url || '')}" placeholder="https://... or /images/..." />
+    <div class="eq-ed-summary">
+      <img id="eq-ed-cover-thumb" class="eq-ed-cover-thumb" src="${escapeHtml(getCurrentCoverUrl())}" alt="Cover photo" data-fallback-equipment="1" />
+      <div class="eq-ed-summary-meta">
+        <div class="eq-ed-summary-title" id="eq-ed-header-title">${escapeHtml(u.title || 'New Equipment Unit')}</div>
+        <div class="eq-ed-summary-sub" id="eq-ed-header-sub">
+          ${u.stock_number ? `#${escapeHtml(u.stock_number)} · ` : ''}${escapeHtml(u.category || 'Uncategorized')}
+        </div>
+      </div>
+      <div class="eq-ed-summary-actions">
+        <span class="eq-ed-pill" id="eq-ed-photo-pill">📷 ${getDisplayPhotos().length} photo${getDisplayPhotos().length === 1 ? '' : 's'}</span>
+        ${isEdit ? `<a href="/inventory/${escapeHtml(u.id)}" target="_blank" rel="noopener" class="admin-btn admin-btn--sm">Live Page ↗</a>` : ''}
+      </div>
+    </div>
+
+    <div class="eq-ed-tabs" role="tablist">
+      <button type="button" role="tab" class="eq-ed-tab ${activeTab === 'details' ? 'active' : ''}" data-eq-tab="details" aria-selected="${activeTab === 'details'}">
+        Details &amp; Rates
+      </button>
+      <button type="button" role="tab" class="eq-ed-tab ${activeTab === 'photos' ? 'active' : ''}" data-eq-tab="photos" aria-selected="${activeTab === 'photos'}">
+        Photos &amp; Gallery <span class="eq-ed-tab-badge" id="eq-ed-photo-count">${getDisplayPhotos().length}</span>
+      </button>
+      <button type="button" role="tab" class="eq-ed-tab ${activeTab === 'specs' ? 'active' : ''}" data-eq-tab="specs" aria-selected="${activeTab === 'specs'}">
+        Technical Specs
+      </button>
+    </div>
+
+    <form id="admin-eq-form" novalidate>
+      <!-- TAB 1: DETAILS & RATES -->
+      <div class="eq-ed-panel ${activeTab === 'details' ? 'active' : ''}" data-eq-panel="details">
+        <div class="eq-ed-section">
+          <div class="eq-ed-section-title">Unit Identity &amp; Status</div>
+          <div class="ds-form-row-2">
+            <div class="ds-form-group">
+              <label style="font-size:12px;font-weight:700;">Full Title *</label>
+              <input type="text" id="eq-ed-title-input" name="title" class="ds-input" value="${escapeHtml(u.title)}" placeholder="e.g. Wacker Neuson EZ50 Mini Excavator" required />
+            </div>
+            <div class="ds-form-group">
+              <label style="font-size:12px;font-weight:700;">Stock Number</label>
+              <input type="text" id="eq-ed-stock-input" name="stock_number" class="ds-input" value="${escapeHtml(u.stock_number || '')}" placeholder="e.g. 3001" />
+            </div>
+          </div>
+
+          <div class="eq-ed-row-3">
+            <div class="ds-form-group">
+              <label style="font-size:12px;font-weight:700;">Make / Brand *</label>
+              <input type="text" name="make" class="ds-input" list="admin-eq-make-list" value="${escapeHtml(u.make || '')}" placeholder="e.g. Wacker Neuson" required />
+              <datalist id="admin-eq-make-list">
+                ${allMakes.map((m) => `<option value="${escapeHtml(m)}"></option>`).join('')}
+              </datalist>
+            </div>
+            <div class="ds-form-group">
+              <label style="font-size:12px;font-weight:700;">Model *</label>
+              <input type="text" name="model" class="ds-input" value="${escapeHtml(u.model || '')}" placeholder="e.g. EZ50" required />
+            </div>
+            <div class="ds-form-group">
+              <label style="font-size:12px;font-weight:700;">Year</label>
+              <input type="number" name="year" class="ds-input" min="1950" max="2035" value="${escapeHtml(u.year ?? '')}" placeholder="e.g. 2025" />
+            </div>
+          </div>
+
+          <div class="eq-ed-row-3">
+            <div class="ds-form-group">
+              <label style="font-size:12px;font-weight:700;">Category *</label>
+              <select id="eq-ed-cat-select" name="category" class="ds-select">
+                ${allCategories.map((c) => `<option value="${escapeHtml(c)}" ${u.category === c ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}
+              </select>
+            </div>
+            <div class="ds-form-group">
+              <label style="font-size:12px;font-weight:700;">Status</label>
+              <select name="status" class="ds-select">
+                <option value="Available" ${currentStatus === 'Available' ? 'selected' : ''}>Available</option>
+                <option value="On Rent" ${currentStatus === 'On Rent' ? 'selected' : ''}>On Rent</option>
+                <option value="Maintenance" ${currentStatus === 'Maintenance' ? 'selected' : ''}>Maintenance</option>
+                <option value="Unavailable" ${currentStatus === 'Unavailable' ? 'selected' : ''}>Unavailable</option>
+              </select>
+            </div>
+            <div class="ds-form-group">
+              <label style="font-size:12px;font-weight:700;">Condition</label>
+              <select name="condition" class="ds-select">
+                ${['Rental', 'New', 'Used', 'For Sale'].map((cond) => `<option value="${cond}" ${(u.condition || 'Rental') === cond ? 'selected' : ''}>${cond}</option>`).join('')}
+              </select>
+            </div>
+          </div>
+
+          <div class="admin-checkbox-row" style="margin-bottom:0;">
+            <label>
+              <input type="checkbox" name="is_featured" ${u.is_featured !== 0 ? 'checked' : ''} />
+              Featured Unit (prioritized in catalog)
+            </label>
+            <label>
+              <input type="checkbox" name="is_new" ${u.is_new ? 'checked' : ''} />
+              Show &ldquo;New&rdquo; Badge
+            </label>
+          </div>
+        </div>
+
+        <div class="eq-ed-section">
+          <div class="eq-ed-section-head">
+            <div class="eq-ed-section-title" style="margin:0;">Rental Rates</div>
+            <button type="button" class="admin-btn admin-btn--sm" id="eq-ed-calc-rates-btn" title="Calculates Weekend (1.5×), Weekly (~3.3×), Monthly (~8.5×) from Daily rate">
+              ⚡ Auto-fill from Daily
+            </button>
+          </div>
+          <div class="eq-ed-rates-grid">
+            <div class="ds-form-group" style="margin-bottom:0;">
+              <label style="font-size:12px;font-weight:700;">Daily ($)</label>
+              <input type="number" step="0.01" min="0" name="daily_rate" id="eq-ed-daily" class="ds-input" value="${u.daily_rate ?? ''}" placeholder="0.00" />
+            </div>
+            <div class="ds-form-group" style="margin-bottom:0;">
+              <label style="font-size:12px;font-weight:700;">Weekend ($)</label>
+              <input type="number" step="0.01" min="0" name="weekend_rate" id="eq-ed-weekend" class="ds-input" value="${u.weekend_rate ?? ''}" placeholder="0.00" />
+            </div>
+            <div class="ds-form-group" style="margin-bottom:0;">
+              <label style="font-size:12px;font-weight:700;">Weekly ($)</label>
+              <input type="number" step="0.01" min="0" name="weekly_rate" id="eq-ed-weekly" class="ds-input" value="${u.weekly_rate ?? ''}" placeholder="0.00" />
+            </div>
+            <div class="ds-form-group" style="margin-bottom:0;">
+              <label style="font-size:12px;font-weight:700;">Monthly ($)</label>
+              <input type="number" step="0.01" min="0" name="monthly_rate" id="eq-ed-monthly" class="ds-input" value="${u.monthly_rate ?? ''}" placeholder="0.00" />
+            </div>
+          </div>
+        </div>
+
+        <div class="eq-ed-section" style="margin-bottom:0;">
+          <div class="eq-ed-section-title">Listing Description</div>
+          <div class="ds-form-group">
+            <label style="font-size:12px;font-weight:700;">Summary Specifications Banner</label>
+            <input type="text" id="eq-ed-summary-specs" name="summary_specs" class="ds-input" value="${escapeHtml(u.summary_specs || '')}" placeholder="e.g. 14,360 lbs · 6-Way Blade · Open Cab · Diesel" />
+          </div>
+          <div class="ds-form-group" style="margin-bottom:0;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+              <label style="font-size:12px;font-weight:700;">General Info (Unit Detail Page)</label>
+              <span id="eq-ed-info-count" style="font-size:11.5px;color:#64748b;">${String(u.general_info || '').length} / 4,000</span>
+            </div>
+            <textarea id="eq-ed-general-info" name="general_info" class="ds-input" rows="4" maxlength="4000" placeholder="Enter unit description, attachments included, jobsite highlights, and operating notes...">${escapeHtml(u.general_info || '')}</textarea>
+          </div>
         </div>
       </div>
 
-      <div class="ds-form-row-2">
-        <div class="ds-form-group">
-          <label style="font-size:12px;font-weight:700;">Full Title *</label>
-          <input type="text" name="title" class="ds-input" value="${escapeHtml(u.title)}" required />
+      <!-- TAB 2: PHOTOS & GALLERY -->
+      <div class="eq-ed-panel ${activeTab === 'photos' ? 'active' : ''}" data-eq-panel="photos">
+        <div id="eq-ed-storage-banner" class="eq-ed-storage-banner"></div>
+
+        <div class="eq-ed-dropzone" id="eq-ed-dropzone" tabindex="0" role="button" aria-label="Upload high-quality unit photos">
+          <input type="file" id="eq-ed-photo-files" accept="image/jpeg,image/png,image/webp,image/*" multiple style="display:none;" />
+          <div class="eq-ed-dropzone-icon">📸</div>
+          <div class="eq-ed-dropzone-title">Drag &amp; drop high-resolution photos here</div>
+          <div class="eq-ed-dropzone-sub">
+            Select multiple JPG, PNG, or WebP photos from your computer or phone — or paste (Ctrl/⌘+V). Up to 20 photos per unit.
+          </div>
+          <div class="eq-ed-dropzone-actions">
+            <button type="button" class="admin-btn admin-btn--primary admin-btn--sm" id="eq-ed-choose-files-btn">
+              + Select High-Res Photos
+            </button>
+            <button type="button" class="admin-btn admin-btn--sm" id="eq-ed-toggle-url-btn">
+              Add Photo URL
+            </button>
+            ${fleetPhotoChoices.length > 0 ? `
+              <button type="button" class="admin-btn admin-btn--sm" id="eq-ed-toggle-fleet-btn">
+                Pick From Fleet
+              </button>
+            ` : ''}
+          </div>
         </div>
-        <div class="ds-form-group">
-          <label style="font-size:12px;font-weight:700;">Stock Number</label>
-          <input type="text" name="stock_number" class="ds-input" value="${escapeHtml(u.stock_number || '')}" />
+
+        <div id="eq-ed-url-bar" class="eq-ed-url-bar" style="display:none;">
+          <input type="text" id="eq-ed-add-url-input" class="ds-input" placeholder="Paste https://... or /images/... photo URL" />
+          <button type="button" class="admin-btn admin-btn--dark admin-btn--sm" id="eq-ed-add-url-submit">Add URL</button>
+        </div>
+
+        <div id="eq-ed-fleet-picker" class="eq-ed-fleet-picker" style="display:none;">
+          <div style="font-size:12px;font-weight:700;color:#475569;margin-bottom:8px;">
+            Click any fleet photo to add it to this unit&rsquo;s gallery:
+          </div>
+          <div class="admin-fleet-picker-grid">
+            ${fleetPhotoChoices.map((f) => {
+              const fUrl = sanitizeUrl(f.image_url, '/images/categories/cta1.svg');
+              return `
+                <button type="button" class="admin-fleet-pick" data-eq-pick-url="${escapeHtml(fUrl)}" title="${escapeHtml(f.title)}">
+                  <img src="${escapeHtml(fUrl)}" alt="${escapeHtml(f.title)}" loading="lazy" data-fallback-equipment="1" />
+                  <span>${escapeHtml(f.title)}</span>
+                </button>
+              `;
+            }).join('')}
+          </div>
+        </div>
+
+        <div id="eq-ed-upload-status" class="eq-ed-upload-status" style="display:none;"></div>
+
+        <div class="eq-ed-gallery-head">
+          <div>
+            <strong>Unit Photo Gallery</strong>
+            <span style="font-size:12px;color:#64748b;margin-left:6px;">Drag cards or use ◀ / ▶ to reorder · First photo is the Cover Photo</span>
+          </div>
+        </div>
+
+        <div id="eq-ed-photo-grid" class="eq-ed-photo-grid"></div>
+      </div>
+
+      <!-- TAB 3: TECHNICAL SPECS -->
+      <div class="eq-ed-panel ${activeTab === 'specs' ? 'active' : ''}" data-eq-panel="specs">
+        <div class="eq-ed-section" style="margin-bottom:0;">
+          <div class="eq-ed-section-head">
+            <div class="eq-ed-section-title" style="margin:0;">Machine Specifications</div>
+            <button type="button" class="admin-btn admin-btn--sm" id="eq-ed-build-summary-btn">
+              ✨ Build Summary Banner from Specs
+            </button>
+          </div>
+          <div class="ds-form-row-2">
+            <div class="ds-form-group">
+              <label style="font-size:12px;font-weight:700;">Fuel Type</label>
+              <input type="text" name="fuel_type" class="ds-input" list="admin-eq-fuel-list" value="${escapeHtml(u.fuel_type || '')}" placeholder="e.g. Diesel" />
+              <datalist id="admin-eq-fuel-list">
+                <option value="Diesel"></option>
+                <option value="Gasoline"></option>
+                <option value="Electric"></option>
+                <option value="Propane"></option>
+                <option value="Hydraulic"></option>
+                <option value="Battery"></option>
+                <option value="N/A"></option>
+              </datalist>
+            </div>
+            <div class="ds-form-group">
+              <label style="font-size:12px;font-weight:700;">Engine</label>
+              <input type="text" name="engine" class="ds-input" value="${escapeHtml(u.engine || '')}" placeholder="e.g. Yanmar 3TNV80F" />
+            </div>
+          </div>
+          <div class="ds-form-row-2">
+            <div class="ds-form-group">
+              <label style="font-size:12px;font-weight:700;">Horsepower</label>
+              <input type="text" name="horsepower" class="ds-input" value="${escapeHtml(u.horsepower || '')}" placeholder="e.g. 55 HP" />
+            </div>
+            <div class="ds-form-group">
+              <label style="font-size:12px;font-weight:700;">Operating Weight</label>
+              <input type="text" name="weight" class="ds-input" value="${escapeHtml(u.weight || '')}" placeholder="e.g. 11,023 lbs" />
+            </div>
+          </div>
+          <div class="ds-form-row-2">
+            <div class="ds-form-group">
+              <label style="font-size:12px;font-weight:700;">Lift / Load Capacity</label>
+              <input type="text" name="lift_capacity" class="ds-input" value="${escapeHtml(u.lift_capacity || '')}" placeholder="e.g. 2,500 lbs" />
+            </div>
+            <div class="ds-form-group">
+              <label style="font-size:12px;font-weight:700;">Drive</label>
+              <input type="text" name="drive" class="ds-input" value="${escapeHtml(u.drive || '')}" placeholder="e.g. 4WD / Track" />
+            </div>
+          </div>
+          <div class="ds-form-row-2">
+            <div class="ds-form-group">
+              <label style="font-size:12px;font-weight:700;">Transmission</label>
+              <input type="text" name="transmission" class="ds-input" value="${escapeHtml(u.transmission || '')}" placeholder="e.g. Hydrostatic" />
+            </div>
+            <div class="ds-form-group">
+              <label style="font-size:12px;font-weight:700;">Displacement</label>
+              <input type="text" name="displacement" class="ds-input" value="${escapeHtml(u.displacement || '')}" placeholder="e.g. 2.2L" />
+            </div>
+          </div>
+          <div class="ds-form-row-2">
+            <div class="ds-form-group" style="margin-bottom:0;">
+              <label style="font-size:12px;font-weight:700;">Vehicle / Machine Type</label>
+              <input type="text" name="vehicle_type" class="ds-input" value="${escapeHtml(u.vehicle_type || u.category || '')}" placeholder="e.g. Excavator" />
+            </div>
+            <div class="ds-form-group" style="margin-bottom:0;">
+              <label style="font-size:12px;font-weight:700;">Subcategory</label>
+              <input type="text" name="subcategory" class="ds-input" value="${escapeHtml(u.subcategory || '')}" placeholder="e.g. Mini Excavator" />
+            </div>
+          </div>
         </div>
       </div>
 
-      <div class="ds-form-row-2">
-        <div class="ds-form-group">
-          <label style="font-size:12px;font-weight:700;">Make / Brand *</label>
-          <input type="text" name="make" class="ds-input" value="${escapeHtml(u.make || '')}" required />
-        </div>
-        <div class="ds-form-group">
-          <label style="font-size:12px;font-weight:700;">Model *</label>
-          <input type="text" name="model" class="ds-input" value="${escapeHtml(u.model || '')}" required />
-        </div>
-      </div>
-
-      <div class="ds-form-row-2">
-        <div class="ds-form-group">
-          <label style="font-size:12px;font-weight:700;">Category *</label>
-          <select name="category" class="ds-select">
-            ${HOMEPAGE_CATEGORIES.map((c) => `<option value="${escapeHtml(c.label)}" ${u.category === c.label ? 'selected' : ''}>${escapeHtml(c.label)}</option>`).join('')}
-          </select>
-        </div>
-        <div class="ds-form-group">
-          <label style="font-size:12px;font-weight:700;">Branch Location</label>
-          <select name="location" class="ds-select">
-            <option value="Manchester & Hermon, ME" ${(u.location || '').includes('Manchester') && (u.location || '').includes('Hermon') ? 'selected' : ''}>Both Branches (Manchester &amp; Hermon)</option>
-            <option value="Manchester, ME" ${(u.location || '').includes('Manchester') && !(u.location || '').includes('Hermon') ? 'selected' : ''}>Manchester, ME</option>
-            <option value="Hermon, ME" ${(u.location || '').includes('Hermon') && !(u.location || '').includes('Manchester') ? 'selected' : ''}>Hermon, ME</option>
-          </select>
-        </div>
-      </div>
-
-      <div class="ds-form-row-2">
-        <div class="ds-form-group">
-          <label style="font-size:12px;font-weight:700;">Status</label>
-          <select name="status" class="ds-select">
-            <option value="Available" ${currentStatus === 'Available' ? 'selected' : ''}>Available</option>
-            <option value="On Rent" ${currentStatus === 'On Rent' ? 'selected' : ''}>On Rent</option>
-            <option value="Maintenance" ${currentStatus === 'Maintenance' ? 'selected' : ''}>Maintenance</option>
-            <option value="Unavailable" ${currentStatus === 'Unavailable' ? 'selected' : ''}>Unavailable</option>
-          </select>
-        </div>
-        <div class="ds-form-group">
-          <label style="font-size:12px;font-weight:700;">Year</label>
-          <input type="number" name="year" class="ds-input" value="${escapeHtml(u.year ?? '')}" placeholder="e.g. 2025" />
-        </div>
-      </div>
-
-      <div class="ds-form-row-2">
-        <div class="ds-form-group">
-          <label style="font-size:12px;font-weight:700;">Daily Rate ($)</label>
-          <input type="number" step="0.01" name="daily_rate" class="ds-input" value="${u.daily_rate ?? ''}" />
-        </div>
-        <div class="ds-form-group">
-          <label style="font-size:12px;font-weight:700;">Weekend Rate ($)</label>
-          <input type="number" step="0.01" name="weekend_rate" class="ds-input" value="${u.weekend_rate ?? ''}" />
-        </div>
-      </div>
-      <div class="ds-form-row-2">
-        <div class="ds-form-group">
-          <label style="font-size:12px;font-weight:700;">Weekly Rate ($)</label>
-          <input type="number" step="0.01" name="weekly_rate" class="ds-input" value="${u.weekly_rate ?? ''}" />
-        </div>
-        <div class="ds-form-group">
-          <label style="font-size:12px;font-weight:700;">Monthly Rate ($)</label>
-          <input type="number" step="0.01" name="monthly_rate" class="ds-input" value="${u.monthly_rate ?? ''}" />
-        </div>
-      </div>
-
-      <div class="ds-form-group">
-        <label style="font-size:12px;font-weight:700;">Summary Specifications Banner</label>
-        <input type="text" name="summary_specs" class="ds-input" value="${escapeHtml(u.summary_specs || '')}" placeholder="e.g. 14,360lbs - 6 Way Blade - Open Cab" />
-      </div>
-      <div class="ds-form-group">
-        <label style="font-size:12px;font-weight:700;">General Info (Unit Detail Page)</label>
-        <textarea name="general_info" class="ds-input" rows="4" placeholder="Enter unit description, features, and specifications...">${escapeHtml(u.general_info || '')}</textarea>
-      </div>
-
-      <div class="ds-form-row-2">
-        <div class="ds-form-group">
-          <label style="font-size:12px;font-weight:700;">Fuel Type</label>
-          <input type="text" name="fuel_type" class="ds-input" value="${escapeHtml(u.fuel_type || '')}" />
-        </div>
-        <div class="ds-form-group">
-          <label style="font-size:12px;font-weight:700;">Engine</label>
-          <input type="text" name="engine" class="ds-input" value="${escapeHtml(u.engine || '')}" />
-        </div>
-      </div>
-      <div class="ds-form-row-2">
-        <div class="ds-form-group">
-          <label style="font-size:12px;font-weight:700;">Horsepower</label>
-          <input type="text" name="horsepower" class="ds-input" value="${escapeHtml(u.horsepower || '')}" />
-        </div>
-        <div class="ds-form-group">
-          <label style="font-size:12px;font-weight:700;">Operating Weight</label>
-          <input type="text" name="weight" class="ds-input" value="${escapeHtml(u.weight || '')}" />
-        </div>
-      </div>
-      <div class="ds-form-group">
-        <label style="font-size:12px;font-weight:700;">Lift / Load Capacity</label>
-        <input type="text" name="lift_capacity" class="ds-input" value="${escapeHtml(u.lift_capacity || '')}" />
-      </div>
-
-      <div class="admin-checkbox-row">
-        <label>
-          <input type="checkbox" name="is_featured" ${u.is_featured !== 0 ? 'checked' : ''} />
-          Featured Unit (prioritized in catalog)
-        </label>
-        <label>
-          <input type="checkbox" name="is_new" ${u.is_new ? 'checked' : ''} />
-          Show "New" Badge
-        </label>
-      </div>
-
-      <div id="admin-eq-form-err" style="color:#b10000;font-weight:700;font-size:13px;margin-bottom:10px;"></div>
-      <div class="ds-submit-wrap">
-        <button type="submit" id="admin-eq-submit-btn" class="btn-red" style="width:100%;">${isEdit ? 'Save Changes' : 'Create Equipment Unit'}</button>
+      <div id="admin-eq-form-err" style="color:#b10000;font-weight:700;font-size:13px;margin:10px 0 0;"></div>
+      <div class="eq-ed-footer">
+        <button type="button" class="admin-btn" id="eq-ed-cancel-btn">Cancel</button>
+        <button type="submit" id="admin-eq-submit-btn" class="btn-red">
+          ${isEdit ? 'Save Unit Changes' : 'Create Equipment Unit'}
+        </button>
       </div>
     </form>
   `;
 
-  dialog.showModal();
+  // Sync live header preview & counts
+  const syncHeaderMeta = () => {
+    const coverImg = document.getElementById('eq-ed-cover-thumb');
+    if (coverImg) coverImg.src = getCurrentCoverUrl();
+    const list = getDisplayPhotos();
+    const countBadge = document.getElementById('eq-ed-photo-count');
+    if (countBadge) countBadge.textContent = String(list.length);
+    const pill = document.getElementById('eq-ed-photo-pill');
+    if (pill) pill.textContent = `📷 ${list.length} photo${list.length === 1 ? '' : 's'}`;
 
-  const imgInput = document.getElementById('admin-eq-img-input');
-  const imgPrev = document.getElementById('admin-eq-img-preview');
-  if (imgInput && imgPrev) {
-    imgInput.addEventListener('input', () => {
-      imgPrev.src = sanitizeUrl(imgInput.value, '/images/categories/cta1.svg');
+    const titleVal = (document.getElementById('eq-ed-title-input')?.value || '').trim();
+    const stockVal = (document.getElementById('eq-ed-stock-input')?.value || '').trim();
+    const catVal = (document.getElementById('eq-ed-cat-select')?.value || '').trim();
+    const hdrTitle = document.getElementById('eq-ed-header-title');
+    const hdrSub = document.getElementById('eq-ed-header-sub');
+    if (hdrTitle) hdrTitle.textContent = titleVal || 'New Equipment Unit';
+    if (hdrSub) hdrSub.textContent = `${stockVal ? `#${stockVal} · ` : ''}${catVal || 'Uncategorized'}`;
+  };
+
+  // Sync local equipment cache whenever live photos change on an existing unit
+  const syncUnitPhotosInState = (nextPhotos, nextCoverUrl) => {
+    unitPhotos = Array.isArray(nextPhotos) ? nextPhotos : [];
+    if (unitPhotos.length > 0) legacyDismissed = false;
+    photosDirty = true;
+    const eqItem = state.equipment.find((e) => String(e.id) === String(u.id));
+    if (eqItem) {
+      eqItem.photos = unitPhotos;
+      eqItem.photo_count = unitPhotos.length > 0 ? unitPhotos.length : (nextCoverUrl ? 1 : 0);
+      if (nextCoverUrl) eqItem.image_url = nextCoverUrl;
+    }
+    syncHeaderMeta();
+    renderPhotoGrid();
+  };
+
+  const renderStorageBanner = () => {
+    const el = document.getElementById('eq-ed-storage-banner');
+    if (!el) return;
+    const stats = storageInfo.stats;
+    const statsText = stats
+      ? `${stats.total_photos} fleet photo${stats.total_photos === 1 ? '' : 's'} stored${stats.total_bytes ? ` (${formatByteSize(stats.total_bytes)})` : ''}`
+      : '';
+    if (storageInfo.r2_bound) {
+      el.className = 'eq-ed-storage-banner eq-ed-storage-banner--r2';
+      el.innerHTML = `
+        <span class="eq-ed-storage-dot eq-ed-storage-dot--r2"></span>
+        <div>
+          <strong>Cloudflare R2 Object Storage Active</strong> — Full high-resolution photos up to 10 MB each (zero database bloat).
+          ${statsText ? `<span class="eq-ed-storage-stats"> · ${escapeHtml(statsText)}</span>` : ''}
+        </div>
+      `;
+    } else {
+      const d1UsedMb = stats && stats.d1_bytes ? (stats.d1_bytes / (1024 * 1024)).toFixed(1) : '0.0';
+      el.className = 'eq-ed-storage-banner eq-ed-storage-banner--d1';
+      el.innerHTML = `
+        <span class="eq-ed-storage-dot eq-ed-storage-dot--d1"></span>
+        <div>
+          <strong>D1 Database Storage Active</strong> — Photos are automatically optimized to crisp 1600px WebP (~150–300 KB).
+          ${stats ? `<span class="eq-ed-storage-stats"> · ${escapeHtml(statsText)} (${d1UsedMb} MB in D1)</span>` : ''}
+        </div>
+      `;
+    }
+  };
+
+  const setUploadStatus = (msg, isError = false) => {
+    const el = document.getElementById('eq-ed-upload-status');
+    if (!el) return;
+    if (!msg) {
+      el.style.display = 'none';
+      el.textContent = '';
+      return;
+    }
+    el.style.display = 'flex';
+    el.className = `eq-ed-upload-status ${isError ? 'eq-ed-upload-status--err' : ''}`;
+    el.textContent = msg;
+  };
+
+  const renderPhotoGrid = () => {
+    const grid = document.getElementById('eq-ed-photo-grid');
+    if (!grid) return;
+    const list = getDisplayPhotos();
+
+    if (list.length === 0) {
+      grid.innerHTML = `
+        <div class="eq-ed-empty-photos">
+          No photos added yet. Drag &amp; drop high-resolution photos above or click <strong>+ Select High-Res Photos</strong>.
+        </div>
+      `;
+      syncHeaderMeta();
+      return;
+    }
+
+    grid.innerHTML = list.map((p, idx) => {
+      const isCover = idx === 0;
+      const dims = p.width && p.height ? `${p.width}×${p.height}` : '';
+      const sizeStr = formatByteSize(p.file_size || p.fileSize);
+      const storageBadge = p.isLegacy ? 'Current' : p.isQueued ? 'Ready' : (p.storage_type === 'r2' ? 'R2' : p.storage_type === 'url' ? 'URL' : 'HD');
+      const metaBits = [dims, sizeStr, storageBadge].filter(Boolean).join(' · ');
+
+      return `
+        <div class="eq-ed-photo-card ${isCover ? 'eq-ed-photo-card--cover' : ''}" draggable="${p.isLegacy ? 'false' : 'true'}" data-photo-idx="${idx}" data-photo-id="${escapeHtml(p.id)}">
+          <div class="eq-ed-photo-thumb-wrap">
+            <img src="${escapeHtml(p.url)}" alt="${escapeHtml(p.caption || u.title || 'Unit photo')}" loading="lazy" data-fallback-equipment="1" data-zoom-idx="${idx}" />
+            ${isCover ? `<span class="eq-ed-cover-badge">★ Cover</span>` : `<span class="eq-ed-order-badge">#${idx + 1}</span>`}
+            <button type="button" class="eq-ed-zoom-btn" data-zoom-idx="${idx}" title="Inspect full size">🔍</button>
+          </div>
+          <div class="eq-ed-photo-body">
+            <input
+              type="text"
+              class="eq-ed-caption-input"
+              data-caption-idx="${idx}"
+              value="${escapeHtml(p.caption || '')}"
+              placeholder="Caption (e.g. Cab, Side view)..."
+              maxlength="160"
+              ${p.isLegacy ? 'disabled title="Upload a new photo or add URL to edit captions"' : ''}
+            />
+            <div class="eq-ed-photo-meta">${escapeHtml(metaBits || 'Photo')}</div>
+            <div class="eq-ed-photo-actions">
+              ${!isCover ? `<button type="button" class="admin-btn admin-btn--sm eq-ed-cover-btn" data-set-cover-idx="${idx}" title="Make cover photo">★ Cover</button>` : '<span class="eq-ed-primary-lbl">Main photo</span>'}
+              <div class="eq-ed-move-group">
+                ${list.length > 1 && !p.isLegacy ? `
+                  <button type="button" class="admin-btn admin-btn--sm" data-move-idx="${idx}" data-move-dir="-1" ${idx === 0 ? 'disabled' : ''} title="Move left">◀</button>
+                  <button type="button" class="admin-btn admin-btn--sm" data-move-idx="${idx}" data-move-dir="1" ${idx === list.length - 1 ? 'disabled' : ''} title="Move right">▶</button>
+                ` : ''}
+                <button type="button" class="admin-btn admin-btn--danger admin-btn--sm" data-del-photo-idx="${idx}" title="Remove photo">✕</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    // Bind photo card actions
+    grid.querySelectorAll('[data-zoom-idx]').forEach((el) => {
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const idx = Number(el.getAttribute('data-zoom-idx')) || 0;
+        openPhotoLightbox(list, idx, document.getElementById('eq-ed-title-input')?.value || u.title);
+      });
+    });
+
+    grid.querySelectorAll('[data-caption-idx]').forEach((inp) => {
+      // Prevent drag while selecting text inside caption input
+      inp.addEventListener('focus', () => {
+        const card = inp.closest('.eq-ed-photo-card');
+        if (card) card.setAttribute('draggable', 'false');
+      });
+      inp.addEventListener('blur', async () => {
+        const card = inp.closest('.eq-ed-photo-card');
+        if (card && !list[Number(inp.getAttribute('data-caption-idx'))]?.isLegacy) {
+          card.setAttribute('draggable', 'true');
+        }
+        const idx = Number(inp.getAttribute('data-caption-idx'));
+        const item = list[idx];
+        const nextCaption = inp.value.trim();
+        if (!item || item.isLegacy) return;
+        if (!isEdit) {
+          if (queuedPhotos[idx]) queuedPhotos[idx].caption = nextCaption;
+          return;
+        }
+        if (nextCaption === (item.caption || '')) return;
+        const res = await adminFetch(`/api/admin/equipment/${u.id}/photos/${item.id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ caption: nextCaption })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.ok) {
+          syncUnitPhotosInState(data.photos, data.image_url);
+          showAdminToast('Caption saved.');
+        } else {
+          showAdminToast(data.error || 'Could not save caption.', true);
+        }
+      });
+      inp.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          inp.blur();
+        }
+      });
+    });
+
+    const reorderPhotosTo = async (orderedItems, primaryIdOverride = null) => {
+      if (!isEdit) {
+        queuedPhotos = orderedItems.map((item, i) => ({ ...item, is_primary: i === 0 }));
+        renderPhotoGrid();
+        syncHeaderMeta();
+        return;
+      }
+      const photoIds = orderedItems.map((p) => Number(p.id)).filter(Boolean);
+      if (photoIds.length === 0) return;
+      const res = await adminFetch(`/api/admin/equipment/${u.id}/photos/reorder`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ photo_ids: photoIds, primary_id: primaryIdOverride || photoIds[0] })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.ok) {
+        syncUnitPhotosInState(data.photos, data.image_url);
+      } else {
+        showAdminToast(data.error || 'Could not reorder photos.', true);
+        renderPhotoGrid();
+      }
+    };
+
+    grid.querySelectorAll('[data-set-cover-idx]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const idx = Number(btn.getAttribute('data-set-cover-idx'));
+        if (idx <= 0 || idx >= list.length) return;
+        const source = isEdit ? [...unitPhotos] : [...queuedPhotos];
+        const [picked] = source.splice(idx, 1);
+        source.unshift(picked);
+        await reorderPhotosTo(source, picked.id);
+        showAdminToast('Updated cover photo!');
+      });
+    });
+
+    grid.querySelectorAll('[data-move-idx]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const idx = Number(btn.getAttribute('data-move-idx'));
+        const dir = Number(btn.getAttribute('data-move-dir'));
+        const target = idx + dir;
+        const source = isEdit ? [...unitPhotos] : [...queuedPhotos];
+        if (target < 0 || target >= source.length) return;
+        const [moved] = source.splice(idx, 1);
+        source.splice(target, 0, moved);
+        await reorderPhotosTo(source, source[0]?.id);
+      });
+    });
+
+    grid.querySelectorAll('[data-del-photo-idx]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const idx = Number(btn.getAttribute('data-del-photo-idx'));
+        const item = list[idx];
+        if (!item) return;
+        if (!isEdit) {
+          queuedPhotos.splice(idx, 1);
+          renderPhotoGrid();
+          syncHeaderMeta();
+          return;
+        }
+        if (item.isLegacy) {
+          legacyDismissed = true;
+          legacyUrl = '';
+          await adminFetch(`/api/admin/equipment/${u.id}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ...u, image_url: '/images/categories/cta1.svg' })
+          }).catch(() => {});
+          syncUnitPhotosInState([], '/images/categories/cta1.svg');
+          showAdminToast('Removed current photo.');
+          return;
+        }
+        if (!confirm('Remove this photo from the unit gallery?')) return;
+        btn.disabled = true;
+        const res = await adminFetch(`/api/admin/equipment/${u.id}/photos/${item.id}`, { method: 'DELETE' });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.ok) {
+          if ((data.photos || []).length === 0) legacyDismissed = true;
+          syncUnitPhotosInState(data.photos, data.image_url);
+          showAdminToast('Photo removed.');
+        } else {
+          showAdminToast(data.error || 'Could not remove photo.', true);
+          renderPhotoGrid();
+        }
+      });
+    });
+
+    // HTML5 Drag & Drop Reorder
+    grid.querySelectorAll('.eq-ed-photo-card[draggable="true"]').forEach((card) => {
+      card.addEventListener('dragstart', (e) => {
+        dragFromIdx = Number(card.getAttribute('data-photo-idx'));
+        card.classList.add('dragging');
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('text/plain', String(dragFromIdx));
+        }
+      });
+      card.addEventListener('dragend', () => {
+        dragFromIdx = null;
+        grid.querySelectorAll('.eq-ed-photo-card').forEach((c) => c.classList.remove('dragging', 'drag-over'));
+      });
+      card.addEventListener('dragover', (e) => {
+        if (dragFromIdx === null) return;
+        e.preventDefault();
+        card.classList.add('drag-over');
+      });
+      card.addEventListener('dragleave', () => {
+        card.classList.remove('drag-over');
+      });
+      card.addEventListener('drop', async (e) => {
+        if (dragFromIdx === null) return;
+        e.preventDefault();
+        card.classList.remove('drag-over');
+        const toIdx = Number(card.getAttribute('data-photo-idx'));
+        if (Number.isNaN(toIdx) || toIdx === dragFromIdx) return;
+        const source = isEdit ? [...unitPhotos] : [...queuedPhotos];
+        if (dragFromIdx < 0 || dragFromIdx >= source.length || toIdx < 0 || toIdx >= source.length) return;
+        const [moved] = source.splice(dragFromIdx, 1);
+        source.splice(toIdx, 0, moved);
+        dragFromIdx = null;
+        await reorderPhotosTo(source, source[0]?.id);
+      });
+    });
+
+    syncHeaderMeta();
+  };
+
+  // Multi-file upload handler (works for drag/drop, file picker, and paste!)
+  const handleFilesSelected = async (fileList) => {
+    const files = Array.from(fileList || []).filter((f) => f && (f.type.startsWith('image/') || /\.(jpe?g|png|webp)$/i.test(f.name || '')));
+    if (files.length === 0) {
+      setUploadStatus('Please select valid JPG, PNG, or WebP image files.', true);
+      return;
+    }
+    if (isUploadingPhotos) return;
+
+    const currentCount = getDisplayPhotos().length;
+    const maxAllowed = storageInfo.max_photos_per_unit || 20;
+    const remainingSlots = Math.max(0, maxAllowed - currentCount);
+    if (remainingSlots <= 0) {
+      setUploadStatus(`This unit already has the maximum of ${maxAllowed} photos.`, true);
+      return;
+    }
+    const batch = files.slice(0, remainingSlots);
+    isUploadingPhotos = true;
+
+    let addedCount = 0;
+    const errors = [];
+
+    for (let i = 0; i < batch.length; i++) {
+      const file = batch[i];
+      setUploadStatus(`Optimizing & ${isEdit ? 'uploading' : 'preparing'} photo ${i + 1} of ${batch.length} (${file.name || 'image'})...`);
+      try {
+        const optimized = await optimizeUnitPhotoFile(file, { storageMode: storageInfo.mode });
+        if (!isEdit) {
+          const previewUrl = URL.createObjectURL(optimized.blob);
+          objectUrlsToRevoke.push(previewUrl);
+          queuedPhotos.push({
+            tempId: `q_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            kind: 'file',
+            blob: optimized.blob,
+            filename: optimized.filename,
+            previewUrl,
+            caption: '',
+            width: optimized.width,
+            height: optimized.height,
+            fileSize: optimized.fileSize,
+            is_primary: queuedPhotos.length === 0
+          });
+          addedCount++;
+          renderPhotoGrid();
+        } else {
+          const fd = new FormData();
+          fd.append('file', optimized.blob, optimized.filename);
+          fd.append('width', String(optimized.width));
+          fd.append('height', String(optimized.height));
+          if (unitPhotos.length === 0 && legacyUrl && !legacyDismissed) {
+            fd.append('seed_legacy_url', legacyUrl);
+          }
+          const res = await adminFetch(`/api/admin/equipment/${u.id}/photos`, {
+            method: 'POST',
+            body: fd
+          });
+          const data = await res.json().catch(() => ({}));
+          if (res.ok && data.ok) {
+            addedCount++;
+            syncUnitPhotosInState(data.photos, data.image_url);
+          } else {
+            errors.push(`${file.name || 'photo'}: ${data.error || 'Upload failed'}`);
+          }
+        }
+      } catch (err) {
+        errors.push(`${file.name || 'photo'}: ${err.message || 'Could not process image'}`);
+      }
+    }
+
+    isUploadingPhotos = false;
+    if (errors.length > 0) {
+      setUploadStatus(`Added ${addedCount} photo${addedCount === 1 ? '' : 's'}. Issues: ${errors.join('; ')}`, true);
+    } else if (addedCount > 0) {
+      setUploadStatus('');
+      showAdminToast(isEdit ? `Uploaded ${addedCount} high-res photo${addedCount === 1 ? '' : 's'}!` : `Queued ${addedCount} photo${addedCount === 1 ? '' : 's'} for upload.`);
+    } else {
+      setUploadStatus('');
+    }
+  };
+
+  const handleAddPhotoUrl = async (rawUrl) => {
+    const clean = sanitizeUrl(rawUrl, '');
+    if (!clean) {
+      setUploadStatus('Please enter a valid https:// or /images/... photo URL.', true);
+      return;
+    }
+    if (!isEdit) {
+      queuedPhotos.push({
+        tempId: `q_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        kind: 'url',
+        url: clean,
+        previewUrl: clean,
+        caption: '',
+        width: null,
+        height: null,
+        fileSize: 0,
+        is_primary: queuedPhotos.length === 0
+      });
+      renderPhotoGrid();
+      setUploadStatus('');
+      showAdminToast('Added photo URL to gallery.');
+      return;
+    }
+    setUploadStatus('Adding photo URL...');
+    const payload = { image_url: clean };
+    if (unitPhotos.length === 0 && legacyUrl && !legacyDismissed) {
+      payload.seed_legacy_url = legacyUrl;
+    }
+    const res = await adminFetch(`/api/admin/equipment/${u.id}/photos`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.ok) {
+      setUploadStatus('');
+      syncUnitPhotosInState(data.photos, data.image_url);
+      showAdminToast('Photo added to gallery!');
+    } else {
+      setUploadStatus(data.error || 'Could not add photo URL.', true);
+    }
+  };
+
+  // Tab switcher
+  const switchTab = (nextTab) => {
+    activeTab = nextTab;
+    bodyEl.querySelectorAll('[data-eq-tab]').forEach((btn) => {
+      const isAct = btn.getAttribute('data-eq-tab') === nextTab;
+      btn.classList.toggle('active', isAct);
+      btn.setAttribute('aria-selected', isAct ? 'true' : 'false');
+    });
+    bodyEl.querySelectorAll('[data-eq-panel]').forEach((panel) => {
+      panel.classList.toggle('active', panel.getAttribute('data-eq-panel') === nextTab);
+    });
+  };
+
+  bodyEl.querySelectorAll('[data-eq-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => switchTab(btn.getAttribute('data-eq-tab')));
+  });
+
+  // Live header updates as user edits Title / Stock / Category
+  ['eq-ed-title-input', 'eq-ed-stock-input', 'eq-ed-cat-select'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener('input', syncHeaderMeta);
+    if (el) el.addEventListener('change', syncHeaderMeta);
+  });
+
+  // General info live character counter
+  const infoArea = document.getElementById('eq-ed-general-info');
+  const infoCount = document.getElementById('eq-ed-info-count');
+  if (infoArea && infoCount) {
+    infoArea.addEventListener('input', () => {
+      infoCount.textContent = `${infoArea.value.length.toLocaleString('en-US')} / 4,000`;
     });
   }
 
+  // Smart Rate Calculator (1.5x weekend, ~3.3x weekly rounded to $10, ~8.5x monthly rounded to $50)
+  const calcRatesBtn = document.getElementById('eq-ed-calc-rates-btn');
+  if (calcRatesBtn) {
+    calcRatesBtn.addEventListener('click', () => {
+      const daily = Number(document.getElementById('eq-ed-daily')?.value || 0);
+      if (!daily || daily <= 0) {
+        showAdminToast('Enter a Daily rate first to auto-calculate.', true);
+        return;
+      }
+      const wknd = Math.round(daily * 1.5);
+      const wk = Math.round((daily * 3.3) / 10) * 10;
+      const mo = Math.round((daily * 8.5) / 50) * 50;
+      document.getElementById('eq-ed-weekend').value = String(wknd);
+      document.getElementById('eq-ed-weekly').value = String(wk);
+      document.getElementById('eq-ed-monthly').value = String(mo);
+      showAdminToast(`Filled Weekend ($${wknd}), Weekly ($${wk}), Monthly ($${mo}).`);
+    });
+  }
+
+  // Build Summary Specs Banner helper
+  const buildSummaryBtn = document.getElementById('eq-ed-build-summary-btn');
+  if (buildSummaryBtn) {
+    buildSummaryBtn.addEventListener('click', () => {
+      const form = document.getElementById('admin-eq-form');
+      if (!form) return;
+      const g = (name) => (form.elements[name]?.value || '').trim();
+      const parts = [
+        g('weight') ? `Weight: ${g('weight')}` : '',
+        g('horsepower') ? `${g('horsepower')}` : '',
+        g('lift_capacity') ? `Lift: ${g('lift_capacity')}` : '',
+        g('engine') ? `Engine: ${g('engine')}` : '',
+        g('fuel_type') ? `Fuel: ${g('fuel_type')}` : '',
+        g('drive') ? `${g('drive')}` : ''
+      ].filter(Boolean);
+      if (parts.length === 0) {
+        showAdminToast('Fill in at least one technical spec first.', true);
+        return;
+      }
+      const summaryInput = document.getElementById('eq-ed-summary-specs');
+      if (summaryInput) {
+        summaryInput.value = parts.join(' · ');
+        showAdminToast('Updated Summary Specs Banner! Switch to Details to review.');
+      }
+    });
+  }
+
+  // Dropzone & file upload controls
+  const fileInput = document.getElementById('eq-ed-photo-files');
+  const chooseBtn = document.getElementById('eq-ed-choose-files-btn');
+  const dropzone = document.getElementById('eq-ed-dropzone');
+  const toggleUrlBtn = document.getElementById('eq-ed-toggle-url-btn');
+  const urlBar = document.getElementById('eq-ed-url-bar');
+  const urlInput = document.getElementById('eq-ed-add-url-input');
+  const urlSubmitBtn = document.getElementById('eq-ed-add-url-submit');
+  const toggleFleetBtn = document.getElementById('eq-ed-toggle-fleet-btn');
+  const fleetPicker = document.getElementById('eq-ed-fleet-picker');
+
+  if (chooseBtn && fileInput) {
+    chooseBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      fileInput.value = '';
+      fileInput.click();
+    });
+  }
+  if (fileInput) {
+    fileInput.addEventListener('change', () => {
+      if (fileInput.files && fileInput.files.length > 0) {
+        handleFilesSelected(fileInput.files);
+      }
+    });
+  }
+  if (dropzone && fileInput) {
+    dropzone.addEventListener('click', (e) => {
+      if (e.target.closest('button')) return;
+      fileInput.value = '';
+      fileInput.click();
+    });
+    dropzone.addEventListener('dragover', (e) => {
+      if (dragFromIdx !== null) return;
+      e.preventDefault();
+      dropzone.classList.add('eq-ed-dropzone--over');
+    });
+    dropzone.addEventListener('dragleave', () => {
+      dropzone.classList.remove('eq-ed-dropzone--over');
+    });
+    dropzone.addEventListener('drop', (e) => {
+      if (dragFromIdx !== null) return;
+      e.preventDefault();
+      dropzone.classList.remove('eq-ed-dropzone--over');
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+        handleFilesSelected(e.dataTransfer.files);
+      }
+    });
+  }
+
+  if (toggleUrlBtn && urlBar) {
+    toggleUrlBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const open = urlBar.style.display === 'none';
+      urlBar.style.display = open ? 'flex' : 'none';
+      if (open && urlInput) urlInput.focus();
+    });
+  }
+  if (urlSubmitBtn && urlInput) {
+    urlSubmitBtn.addEventListener('click', async () => {
+      const val = urlInput.value.trim();
+      if (!val) return;
+      await handleAddPhotoUrl(val);
+      urlInput.value = '';
+    });
+    urlInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        urlSubmitBtn.click();
+      }
+    });
+  }
+
+  if (toggleFleetBtn && fleetPicker) {
+    toggleFleetBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      fleetPickerOpen = !fleetPickerOpen;
+      fleetPicker.style.display = fleetPickerOpen ? 'block' : 'none';
+    });
+  }
+  bodyEl.querySelectorAll('[data-eq-pick-url]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const picked = btn.getAttribute('data-eq-pick-url');
+      if (picked) await handleAddPhotoUrl(picked);
+    });
+  });
+
+  // Clipboard paste support when Photos tab is active
+  const onPaste = (e) => {
+    if (!dialog.open || activeTab !== 'photos') return;
+    const tag = (document.activeElement?.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea') return;
+    const items = e.clipboardData && e.clipboardData.items ? Array.from(e.clipboardData.items) : [];
+    const imgFiles = items
+      .filter((it) => it.kind === 'file' && it.type.startsWith('image/'))
+      .map((it) => it.getAsFile())
+      .filter(Boolean);
+    if (imgFiles.length > 0) {
+      e.preventDefault();
+      handleFilesSelected(imgFiles);
+    }
+  };
+  document.addEventListener('paste', onPaste);
+
+  const cancelBtn = document.getElementById('eq-ed-cancel-btn');
+  if (cancelBtn) cancelBtn.addEventListener('click', () => dialog.close());
+
+  const onDialogClose = () => {
+    dialog.classList.remove('mer-modal--wide');
+    document.removeEventListener('paste', onPaste);
+    objectUrlsToRevoke.forEach((url) => { try { URL.revokeObjectURL(url); } catch { /* ignore */ } });
+    dialog.removeEventListener('close', onDialogClose);
+    if (photosDirty && state.adminTab === 'inventory') {
+      const tabEl = document.getElementById('admin-tab-content');
+      if (tabEl) {
+        tabEl.innerHTML = renderAdminInventoryTab();
+        bindAdminInventoryEvents(root);
+      }
+    }
+  };
+  dialog.addEventListener('close', onDialogClose);
+
+  renderStorageBanner();
+  renderPhotoGrid();
+  dialog.showModal();
+
+  // Fetch fresh storage status & unit photos in background
+  adminFetch('/api/admin/storage-status')
+    .then((r) => (r.ok ? r.json() : null))
+    .then((data) => {
+      if (data && data.ok) {
+        storageInfo = data;
+        state.adminStorageStatus = data;
+        renderStorageBanner();
+      }
+    })
+    .catch(() => {});
+
+  if (isEdit) {
+    adminFetch(`/api/admin/equipment/${u.id}/photos`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data && data.ok && Array.isArray(data.photos)) {
+          unitPhotos = data.photos;
+          renderPhotoGrid();
+        }
+      })
+      .catch(() => {});
+  }
+
+  // Save Unit Form
   document.getElementById('admin-eq-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const errEl = document.getElementById('admin-eq-form-err');
     const submitBtn = document.getElementById('admin-eq-submit-btn');
     errEl.textContent = '';
-    submitBtn.disabled = true;
-    submitBtn.textContent = isEdit ? 'Saving...' : 'Creating...';
 
     const fd = new FormData(e.target);
     const payload = Object.fromEntries(fd.entries());
+
+    if (!String(payload.title || '').trim()) {
+      switchTab('details');
+      errEl.textContent = 'Full Title is required.';
+      document.getElementById('eq-ed-title-input')?.focus();
+      return;
+    }
+    if (!String(payload.make || '').trim() || !String(payload.model || '').trim()) {
+      switchTab('details');
+      errEl.textContent = 'Make / Brand and Model are required.';
+      return;
+    }
+
     payload.is_featured = Boolean(e.target.querySelector('input[name="is_featured"]').checked);
     payload.is_new = Boolean(e.target.querySelector('input[name="is_new"]').checked);
+    const coverCandidate = getCurrentCoverUrl();
+    payload.image_url = coverCandidate.startsWith('blob:') ? '/images/categories/cta1.svg' : coverCandidate;
 
-    const url = isEdit ? `/api/admin/equipment/${unit.id}` : '/api/admin/equipment';
+    submitBtn.disabled = true;
+    submitBtn.textContent = isEdit ? 'Saving...' : 'Creating...';
+
+    const url = isEdit ? `/api/admin/equipment/${u.id}` : '/api/admin/equipment';
     const method = isEdit ? 'PUT' : 'POST';
 
     try {
@@ -3959,20 +5175,45 @@ function openAdminEquipmentModal(unit, root, { forceCreate = false } = {}) {
         body: JSON.stringify(payload)
       });
       const data = await res.json().catch(() => ({}));
-      if (res.ok) {
-        dialog.close();
-        await loadInitialData();
-        renderAdminShell(root);
-        showAdminToast(isEdit ? 'Equipment changes saved!' : 'New equipment unit created!');
-      } else {
+      if (!res.ok) {
         errEl.textContent = data.error || 'Failed to save equipment.';
         submitBtn.disabled = false;
-        submitBtn.textContent = isEdit ? 'Save Changes' : 'Create Equipment Unit';
+        submitBtn.textContent = isEdit ? 'Save Unit Changes' : 'Create Equipment Unit';
+        return;
       }
+
+      // If creating a new unit with queued photos, upload them now in order
+      if (!isEdit && data.id && queuedPhotos.length > 0) {
+        submitBtn.textContent = `Uploading ${queuedPhotos.length} photo${queuedPhotos.length === 1 ? '' : 's'}...`;
+        for (let i = 0; i < queuedPhotos.length; i++) {
+          const qp = queuedPhotos[i];
+          if (qp.kind === 'file' && qp.blob) {
+            const pfd = new FormData();
+            pfd.append('file', qp.blob, qp.filename || 'photo.webp');
+            if (qp.caption) pfd.append('caption', qp.caption);
+            if (qp.width) pfd.append('width', String(qp.width));
+            if (qp.height) pfd.append('height', String(qp.height));
+            if (i === 0) pfd.append('is_primary', '1');
+            await adminFetch(`/api/admin/equipment/${data.id}/photos`, { method: 'POST', body: pfd });
+          } else if (qp.kind === 'url' && qp.url) {
+            await adminFetch(`/api/admin/equipment/${data.id}/photos`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ image_url: qp.url, caption: qp.caption || '', is_primary: i === 0 })
+            });
+          }
+        }
+      }
+
+      photosDirty = false;
+      dialog.close();
+      await loadInitialData();
+      renderAdminShell(root);
+      showAdminToast(isEdit ? 'Unit changes saved!' : 'New equipment unit created!');
     } catch {
       errEl.textContent = 'Network error while saving equipment.';
       submitBtn.disabled = false;
-      submitBtn.textContent = isEdit ? 'Save Changes' : 'Create Equipment Unit';
+      submitBtn.textContent = isEdit ? 'Save Unit Changes' : 'Create Equipment Unit';
     }
   });
 }
