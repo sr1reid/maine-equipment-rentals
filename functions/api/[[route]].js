@@ -386,16 +386,20 @@ function isTrustedOrigin(origin, requestUrl) {
   if (!origin) return false;
   if (ALLOWED_ORIGINS.has(origin)) return true;
   try {
-    const reqOrigin = new URL(requestUrl).origin;
-    if (origin === reqOrigin) return true;
+    const reqUrlObj = new URL(requestUrl);
+    if (origin === reqUrlObj.origin) return true;
     const parsed = new URL(origin);
+    const reqIsLocal =
+      reqUrlObj.hostname === '127.0.0.1' || reqUrlObj.hostname === 'localhost';
     if (
+      reqIsLocal &&
       parsed.protocol === 'http:' &&
       (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost')
     ) {
       return true;
     }
     if (
+      reqUrlObj.hostname.endsWith('.maine-equipment-rentals.pages.dev') &&
       parsed.protocol === 'https:' &&
       parsed.hostname.endsWith('.maine-equipment-rentals.pages.dev')
     ) {
@@ -411,8 +415,11 @@ function buildSecurityHeaders(request, { noStore = false, extraHeaders = {} } = 
   const origin = request.headers.get('Origin') || '';
   const headers = {
     'Content-Type': 'application/json; charset=utf-8',
+    'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+    'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'DENY',
+    'X-Robots-Tag': 'noindex, nofollow',
     'Referrer-Policy': 'no-referrer',
     'Vary': 'Origin',
     ...extraHeaders
@@ -421,6 +428,7 @@ function buildSecurityHeaders(request, { noStore = false, extraHeaders = {} } = 
   if (noStore) {
     headers['Cache-Control'] = 'no-store, private';
     headers['Pragma'] = 'no-cache';
+    headers['Cross-Origin-Resource-Policy'] = 'same-origin';
   }
 
   if (origin && isTrustedOrigin(origin, request.url)) {
@@ -465,10 +473,10 @@ function isValidEmail(email) {
 function sanitizeImageUrl(raw, fallback = '/images/categories/cta1.svg') {
   const val = cleanStr(raw, 500);
   if (!val) return fallback;
-  if (val.startsWith('/') && !val.startsWith('//')) return val;
+  if (val.startsWith('/') && !val.startsWith('//') && !/[\r\n\\]/.test(val)) return val;
   try {
     const u = new URL(val);
-    if (u.protocol === 'https:' || u.protocol === 'http:') {
+    if (u.protocol === 'https:') {
       return u.toString();
     }
   } catch {
@@ -750,6 +758,10 @@ async function verifyAdminSession(request, env, db) {
 }
 
 function verifyCsrfHeaders(request) {
+  const secFetchSite = (request.headers.get('Sec-Fetch-Site') || '').toLowerCase();
+  if (secFetchSite && secFetchSite !== 'same-origin' && secFetchSite !== 'same-site' && secFetchSite !== 'none') {
+    return false;
+  }
   const origin = request.headers.get('Origin') || '';
   if (origin && !isTrustedOrigin(origin, request.url)) {
     return false;
@@ -759,15 +771,28 @@ function verifyCsrfHeaders(request) {
 }
 
 async function verifyGoogleIdToken(credential, expectedClientId) {
-  const res = await fetch(
-    `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`
-  );
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  let res;
+  try {
+    res = await fetch(
+      `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`,
+      { method: 'GET', redirect: 'error', signal: controller.signal }
+    );
+  } catch {
+    return { error: 'Could not reach Google authentication service. Please try again.' };
+  } finally {
+    clearTimeout(timer);
+  }
   if (!res.ok) {
     return { error: 'Invalid or expired Google sign-in token.' };
   }
   const info = await res.json();
-  if (info.aud !== expectedClientId) {
+  if (!info.sub || info.aud !== expectedClientId) {
     return { error: 'Google token audience mismatch.' };
+  }
+  if (info.azp && info.azp !== expectedClientId) {
+    return { error: 'Google token authorized party mismatch.' };
   }
   if (info.iss !== 'accounts.google.com' && info.iss !== 'https://accounts.google.com') {
     return { error: 'Invalid Google token issuer.' };
@@ -847,10 +872,18 @@ export async function onRequest(context) {
   const route = routeParts.join('/');
 
   try {
-    // GET /api/equipment
+    // GET /api/equipment (explicit public catalog columns only)
     if (route === 'equipment' && method === 'GET') {
       const { results } = await db
-        .prepare('SELECT * FROM equipment ORDER BY is_featured DESC, id ASC')
+        .prepare(`
+          SELECT id, legacy_oid, title, make, model, year, category, subcategory,
+                 vehicle_type, condition, stock_number, location, daily_rate,
+                 weekend_rate, weekly_rate, monthly_rate, summary_specs, general_info,
+                 fuel_type, engine, horsepower, weight, lift_capacity, drive,
+                 transmission, displacement, image_url, is_new, is_featured, status
+          FROM equipment
+          ORDER BY is_featured DESC, id ASC
+        `)
         .all();
       const items = results || [];
       return jsonResponse(request, { items, equipment: items });
@@ -1821,14 +1854,22 @@ export async function onRequest(context) {
         );
       }
 
-      // POST /api/admin/crm/test-connection (strictly read-only GET to EZRentOut /locations.api)
+      // POST /api/admin/crm/test-connection (strictly read-only GET to EZRentOut)
       if (route === 'admin/crm/test-connection' && method === 'POST') {
+        const limit = await checkRateLimit(db, request, 'ezr_test', 20, 600);
+        if (!limit.allowed) {
+          return jsonResponse(request, { ok: false, error: 'Too many connection tests. Please wait a minute.' }, 429, { noStore: true });
+        }
         const result = await testEzrConnection(env);
         return jsonResponse(request, result, result.ok ? 200 : (result.status || 400), { noStore: true });
       }
 
       // POST /api/admin/crm/sync (strictly read-only chunked sync from EZRentOut into local D1)
       if (route === 'admin/crm/sync' && method === 'POST') {
+        const limit = await checkRateLimit(db, request, 'ezr_sync', 160, 600);
+        if (!limit.allowed) {
+          return jsonResponse(request, { ok: false, error: 'Sync rate limit reached. Please wait a few minutes.' }, 429, { noStore: true });
+        }
         await ensureCrmTables(db);
         const parsed = await readJsonBody(request, MAX_JSON_BYTES);
         if (parsed.error) {
