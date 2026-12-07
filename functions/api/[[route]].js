@@ -1815,12 +1815,12 @@ export async function onRequest(context) {
             .all(),
           db
             .prepare(`
-              SELECT id, ezr_asset_id, sequence_num, identifier, name, group_name, location_name,
+              SELECT id, ezr_asset_id, sequence_num, identifier, name, group_name, unit_type, location_name,
                      ezr_status, mapped_status, in_maintenance, maintenance_note,
                      checked_out_to, matched_equipment_id, synced_at
               FROM crm_ezr_assets
               ORDER BY in_maintenance DESC, CASE WHEN mapped_status = 'On Rent' THEN 0 ELSE 1 END, name ASC
-              LIMIT 500
+              LIMIT 1500
             `)
             .all(),
           db.prepare('SELECT ref_type, ezr_id, name, email, role, city, is_active FROM crm_ezr_refs ORDER BY name ASC').all(),

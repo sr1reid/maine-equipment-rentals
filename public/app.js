@@ -123,6 +123,8 @@ const state = {
   adminCrmOrdersMode: 'orders',
   adminCrmOrderSearch: '',
   adminCrmOrderStatus: '',
+  adminCrmAssetBranch: '',
+  adminCrmAssetUnitType: '',
   adminCrmSelectedAccountId: null,
   adminCrmApplyFleet: true,
   adminCrmSyncPreset: '30d',
@@ -2743,15 +2745,57 @@ function bindAdminAnalyticsEvents(root) {
 }
 
 function renderAdminShell(root) {
-  const totalUnits = state.equipment.length;
-  const availableCount = state.equipment.filter((u) => normalizeUnitStatus(u.status) === 'Available').length;
-  const onRentCount = state.equipment.filter((u) => normalizeUnitStatus(u.status) === 'On Rent').length;
-  const maintCount = state.equipment.filter((u) => normalizeUnitStatus(u.status) === 'Maintenance').length;
-  const manchesterCount = state.equipment.filter((u) => (u.location || '').toLowerCase().includes('manchester')).length;
-  const hermonCount = state.equipment.filter((u) => (u.location || '').toLowerCase().includes('hermon')).length;
+  const catalogUnits = state.equipment.length;
+  const ezrAssets = (state.adminCrm && Array.isArray(state.adminCrm.assets) ? state.adminCrm.assets : []);
+  const ezrAnalyticsSummary =
+    (state.adminCrm && state.adminCrm.analytics && state.adminCrm.analytics.summary) ||
+    (state.adminAnalytics && state.adminAnalytics.crm && state.adminAnalytics.crm.summary) ||
+    null;
+  const ezrBranchStats =
+    (state.adminCrm && state.adminCrm.analytics && state.adminCrm.analytics.branchStats) ||
+    (state.adminAnalytics && state.adminAnalytics.crm && state.adminAnalytics.crm.branchStats) ||
+    [];
+
+  const hasLiveEzrFleet = Boolean(
+    ezrAssets.length > 0 || (ezrAnalyticsSummary && ezrAnalyticsSummary.syncedAssets > 0)
+  );
+
+  let totalUnits = catalogUnits;
+  let availableCount = state.equipment.filter((u) => normalizeUnitStatus(u.status) === 'Available').length;
+  let onRentCount = state.equipment.filter((u) => normalizeUnitStatus(u.status) === 'On Rent').length;
+  let maintCount = state.equipment.filter((u) => normalizeUnitStatus(u.status) === 'Maintenance').length;
+  let manchesterCount = state.equipment.filter((u) => (u.location || '').toLowerCase().includes('manchester')).length;
+  let hermonCount = state.equipment.filter((u) => (u.location || '').toLowerCase().includes('hermon')).length;
+  let manchesterAvail = 0;
+  let hermonAvail = 0;
+
+  if (hasLiveEzrFleet) {
+    if (ezrAssets.length > 0) {
+      totalUnits = ezrAssets.length;
+      availableCount = ezrAssets.filter((a) => a.mapped_status === 'Available' && !a.in_maintenance).length;
+      onRentCount = ezrAssets.filter((a) => a.mapped_status === 'On Rent' && !a.in_maintenance).length;
+      maintCount = ezrAssets.filter((a) => a.mapped_status === 'Maintenance' || a.in_maintenance === 1).length;
+      manchesterCount = ezrAssets.filter((a) => (a.location_name || '').toLowerCase().includes('manchester')).length;
+      hermonCount = ezrAssets.filter((a) => (a.location_name || '').toLowerCase().includes('hermon')).length;
+      manchesterAvail = ezrAssets.filter((a) => (a.location_name || '').toLowerCase().includes('manchester') && a.mapped_status === 'Available' && !a.in_maintenance).length;
+      hermonAvail = ezrAssets.filter((a) => (a.location_name || '').toLowerCase().includes('hermon') && a.mapped_status === 'Available' && !a.in_maintenance).length;
+    } else if (ezrAnalyticsSummary) {
+      totalUnits = ezrAnalyticsSummary.syncedAssets || catalogUnits;
+      availableCount = ezrAnalyticsSummary.assetsAvailable || 0;
+      onRentCount = ezrAnalyticsSummary.assetsOnRent || 0;
+      maintCount = ezrAnalyticsSummary.assetsMaintenance || 0;
+      const mBr = ezrBranchStats.find((b) => b.branch === 'Manchester');
+      const hBr = ezrBranchStats.find((b) => b.branch === 'Hermon');
+      manchesterCount = mBr ? mBr.totalUnits : 0;
+      hermonCount = hBr ? hBr.totalUnits : 0;
+      manchesterAvail = mBr ? mBr.available : 0;
+      hermonAvail = hBr ? hBr.available : 0;
+    }
+  }
+
   const newLeadsCount = state.adminLeads.filter((l) => l.status === 'New').length;
   const totalLeadsCount = state.adminLeads.length;
-  const crmAccountsCount = (state.adminCrm && state.adminCrm.accounts ? state.adminCrm.accounts.length : 0);
+  const crmAccountsCount = (state.adminCrm && state.adminCrm.orderCoverage && state.adminCrm.orderCoverage.totalAccounts) || (state.adminCrm && state.adminCrm.accounts ? state.adminCrm.accounts.length : 0);
   const crmOpenTasksCount = (state.adminCrm && state.adminCrm.tasks ? state.adminCrm.tasks.filter((t) => t.status !== 'Completed').length : 0);
 
   const userEmail = state.adminUser ? state.adminUser.email : '';
@@ -2783,21 +2827,21 @@ function renderAdminShell(root) {
 
       <div class="admin-container">
         <div class="admin-kpi-grid">
-          <div class="admin-kpi-card admin-kpi-card--clickable" data-kpi-action="inventory-all">
-            <span class="admin-kpi-label">Total Fleet</span>
-            <span class="admin-kpi-value">${totalUnits}</span>
+          <div class="admin-kpi-card admin-kpi-card--clickable" data-kpi-action="fleet-yards" title="Click to open Live Yard Fleet Locator (Manchester &amp; Hermon)">
+            <span class="admin-kpi-label">${hasLiveEzrFleet ? 'Live Fleet (EZRentOut)' : 'Total Fleet'}</span>
+            <span class="admin-kpi-value">${totalUnits.toLocaleString('en-US')}</span>
             <div class="admin-kpi-meta">
-              <span>Manchester: <strong>${manchesterCount}</strong></span>
+              <span>Manchester: <strong>${manchesterCount}</strong>${manchesterAvail ? ` (${manchesterAvail} avail)` : ''}</span>
               <span>·</span>
-              <span>Hermon: <strong>${hermonCount}</strong></span>
+              <span>Hermon: <strong>${hermonCount}</strong>${hermonAvail ? ` (${hermonAvail} avail)` : ''}</span>
             </div>
           </div>
 
-          <div class="admin-kpi-card admin-kpi-card--clickable" data-kpi-action="inventory-status">
-            <span class="admin-kpi-label">Fleet Availability</span>
-            <span class="admin-kpi-value">${availableCount} <span style="font-size:15px;font-weight:400;color:#166534;">Available</span></span>
+          <div class="admin-kpi-card admin-kpi-card--clickable" data-kpi-action="fleet-on-rent" title="Click to view all units currently On Rent">
+            <span class="admin-kpi-label">${hasLiveEzrFleet ? 'Live Fleet Availability' : 'Fleet Availability'}</span>
+            <span class="admin-kpi-value">${availableCount.toLocaleString('en-US')} <span style="font-size:15px;font-weight:400;color:#166534;">Available</span></span>
             <div class="admin-kpi-meta">
-              <span>On Rent: <strong>${onRentCount}</strong></span>
+              <span>On Rent: <strong style="color:#c8102e;">${onRentCount}</strong></span>
               <span>·</span>
               <span>Maintenance: <strong>${maintCount}</strong></span>
             </div>
@@ -2824,7 +2868,7 @@ function renderAdminShell(root) {
           <div class="admin-tabs" role="tablist">
             <button type="button" role="tab" class="admin-tab ${state.adminTab === 'inventory' ? 'active' : ''}" data-admin-tab="inventory">
               Equipment &amp; Rates
-              <span class="admin-tab-count">${totalUnits}</span>
+              <span class="admin-tab-count">${catalogUnits}</span>
             </button>
             <button type="button" role="tab" class="admin-tab ${state.adminTab === 'crm' ? 'active' : ''}" data-admin-tab="crm">
               CRM
@@ -2881,14 +2925,32 @@ function renderAdminShell(root) {
   document.querySelectorAll('[data-kpi-action]').forEach((card) => {
     card.addEventListener('click', async () => {
       const action = card.getAttribute('data-kpi-action');
-      if (action === 'inventory-all') {
-        state.adminTab = 'inventory';
-        state.adminStatus = '';
-        state.adminPage = 1;
-      } else if (action === 'inventory-status') {
-        state.adminTab = 'inventory';
-        state.adminStatus = onRentCount > 0 ? 'On Rent' : 'Available';
-        state.adminPage = 1;
+      if (action === 'fleet-yards') {
+        if (hasLiveEzrFleet) {
+          state.adminTab = 'crm';
+          state.adminCrmSubTab = 'orders';
+          state.adminCrmOrdersMode = 'assets';
+          state.adminCrmOrderStatus = '';
+          state.adminCrmAssetBranch = '';
+          if (!state.adminCrmLoaded) await refreshAdminCrm();
+        } else {
+          state.adminTab = 'inventory';
+          state.adminStatus = '';
+          state.adminPage = 1;
+        }
+      } else if (action === 'fleet-on-rent') {
+        if (hasLiveEzrFleet) {
+          state.adminTab = 'crm';
+          state.adminCrmSubTab = 'orders';
+          state.adminCrmOrdersMode = 'assets';
+          state.adminCrmOrderStatus = onRentCount > 0 ? 'On Rent' : 'Available';
+          state.adminCrmAssetBranch = '';
+          if (!state.adminCrmLoaded) await refreshAdminCrm();
+        } else {
+          state.adminTab = 'inventory';
+          state.adminStatus = onRentCount > 0 ? 'On Rent' : 'Available';
+          state.adminPage = 1;
+        }
       } else if (action === 'crm') {
         state.adminTab = 'crm';
         if (!state.adminCrmLoaded) await refreshAdminCrm();

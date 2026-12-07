@@ -1710,11 +1710,16 @@
     const totRentalsFiltered = sortedUnitTypes.reduce((s, u) => s + u.rentalCount, 0);
     const totUtilFiltered = totActiveFiltered > 0 ? ((totOnRentFiltered / totActiveFiltered) * 100).toFixed(1) : '0.0';
 
+    const totManAvailFiltered = sortedUnitTypes.reduce((s, u) => s + (u.manchesterAvailable || 0), 0);
+    const totHerAvailFiltered = sortedUnitTypes.reduce((s, u) => s + (u.hermonAvailable || 0), 0);
+
     const unitTypeTableRowsHtml = sortedUnitTypes.length
       ? sortedUnitTypes
           .map((u) => {
             const uColor = getUtilColor(u.utilizationPct);
             const segColor = SEGMENT_COLORS[u.segment] || '#475569';
+            const mAvail = u.manchesterAvailable ?? Math.max(0, (u.manchesterUnits || 0) - (u.manchesterOnRent || 0));
+            const hAvail = u.hermonAvailable ?? Math.max(0, (u.hermonUnits || 0) - (u.hermonOnRent || 0));
             return `
               <tr>
                 <td>
@@ -1734,6 +1739,12 @@
                     <span class="trio-maint" title="Maintenance">${u.maintenance}</span>
                   </span>
                 </td>
+                <td class="num" style="white-space:nowrap;">
+                  <span class="yard-mini-split" title="Units sitting Available at Manchester vs Hermon yard">
+                    <span class="yard-mini-m">M: ${mAvail}</span>
+                    <span class="yard-mini-h">H: ${hAvail}</span>
+                  </span>
+                </td>
                 <td style="min-width:140px;">
                   <div class="analytics-util-cell">
                     <div class="analytics-util-track">
@@ -1750,7 +1761,7 @@
             `;
           })
           .join('')
-      : `<tr><td colspan="8" style="text-align:center;color:#64748b;padding:24px;">No EZRentOut unit type data yet. Click Sync Latest from EZRentOut above.</td></tr>`;
+      : `<tr><td colspan="9" style="text-align:center;color:#64748b;padding:24px;">No EZRentOut unit type data yet. Click Sync Latest from EZRentOut above.</td></tr>`;
 
     // -----------------------------------------------------------------------
     // SECTION 1B: WEEKLY BREAKDOWN TABLE ROWS (Newest First)
@@ -2342,6 +2353,7 @@
                     <th>Unit Type &amp; Segment</th>
                     <th class="num">Total Fleet</th>
                     <th class="num">On Rent / Avail / Maint</th>
+                    <th class="num">Sitting Avail (M / H)</th>
                     <th>Live Utilization %</th>
                     <th class="num">Total Revenue</th>
                     <th class="num">Rentals</th>
@@ -2355,6 +2367,7 @@
                     <td><strong>Total (${sortedUnitTypes.length} unit types)</strong></td>
                     <td class="num"><strong>${totFleetFiltered}</strong></td>
                     <td class="num"><strong>${totOnRentFiltered} / ${totAvailFiltered} / ${totMaintFiltered}</strong></td>
+                    <td class="num"><strong>M: ${totManAvailFiltered} · H: ${totHerAvailFiltered}</strong></td>
                     <td><strong style="color:${getUtilColor(Number(totUtilFiltered))};">${totUtilFiltered}% active util</strong></td>
                     <td class="num"><strong>${fmtCompactMoney(totRevFiltered)}</strong></td>
                     <td class="num"><strong>${totRentalsFiltered}</strong></td>

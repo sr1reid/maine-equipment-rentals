@@ -5138,7 +5138,123 @@ dialog.mer-modal::backdrop {
   }
 }
 
+.yard-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+  margin-bottom: 16px;
+}
+
+.yard-summary-card {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 15px 16px;
+  transition: box-shadow 0.15s ease, border-color 0.15s ease;
+}
+
+.yard-summary-card--manchester {
+  border-top: 3px solid #1e3a5f;
+}
+
+.yard-summary-card--hermon {
+  border-top: 3px solid #0f766e;
+}
+
+.yard-summary-card.is-active {
+  box-shadow: 0 0 0 2px rgba(30, 58, 95, 0.25);
+  border-color: #1e3a5f;
+}
+
+.yard-summary-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.yard-summary-head h4 {
+  margin: 0;
+  font-family: 'Oswald', var(--font-heading);
+  font-size: 17px;
+  color: #0f172a;
+}
+
+.yard-summary-sub {
+  font-size: 12px;
+  color: #64748b;
+  margin-top: 2px;
+}
+
+.yard-summary-avail {
+  background: #dcfce7;
+  color: #166534;
+  border: 1px solid #86efac;
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.yard-summary-stats {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  font-size: 13px;
+  color: #475569;
+  font-variant-numeric: tabular-nums;
+}
+
+.yard-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.yard-pill--manchester {
+  background: #e0ecff;
+  color: #1e3a5f;
+}
+
+.yard-pill--hermon {
+  background: #ccfbf1;
+  color: #115e59;
+}
+
+.yard-pill--other {
+  background: #f1f5f9;
+  color: #475569;
+}
+
+.yard-mini-split {
+  display: inline-flex;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.yard-mini-m {
+  background: #e0ecff;
+  color: #1e3a5f;
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+
+.yard-mini-h {
+  background: #ccfbf1;
+  color: #115e59;
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+
 @media (max-width: 720px) {
+  .yard-summary-grid,
   .sync-coverage-strip,
   .sync-scope-grid {
     grid-template-columns: 1fr;

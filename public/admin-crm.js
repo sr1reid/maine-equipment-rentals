@@ -943,76 +943,179 @@
     const stFilter = state.adminCrmOrderStatus || '';
 
     if (mode === 'assets') {
+      const brFilter = state.adminCrmAssetBranch || '';
+      const utFilter = state.adminCrmAssetUnitType || '';
+
+      const getAssetBranch = (a) => {
+        const loc = String(a.location_name || '').toLowerCase();
+        if (loc.includes('manchester')) return 'Manchester';
+        if (loc.includes('hermon')) return 'Hermon';
+        return 'Other';
+      };
+
+      const manAssets = assets.filter((a) => getAssetBranch(a) === 'Manchester');
+      const herAssets = assets.filter((a) => getAssetBranch(a) === 'Hermon');
+      const othAssets = assets.filter((a) => getAssetBranch(a) === 'Other');
+
+      const manAvail = manAssets.filter((a) => a.mapped_status === 'Available' && !a.in_maintenance).length;
+      const manRent = manAssets.filter((a) => a.mapped_status === 'On Rent' && !a.in_maintenance).length;
+      const manMaint = manAssets.filter((a) => a.mapped_status === 'Maintenance' || a.in_maintenance === 1).length;
+
+      const herAvail = herAssets.filter((a) => a.mapped_status === 'Available' && !a.in_maintenance).length;
+      const herRent = herAssets.filter((a) => a.mapped_status === 'On Rent' && !a.in_maintenance).length;
+      const herMaint = herAssets.filter((a) => a.mapped_status === 'Maintenance' || a.in_maintenance === 1).length;
+
+      const avail = assets.filter((a) => a.mapped_status === 'Available' && !a.in_maintenance).length;
+      const onRent = assets.filter((a) => a.mapped_status === 'On Rent' && !a.in_maintenance).length;
+      const maint = assets.filter((a) => a.mapped_status === 'Maintenance' || a.in_maintenance === 1).length;
+
+      const unitTypeCounts = new Map();
+      for (const a of assets) {
+        const ut = a.unit_type || a.group_name || 'Miscellaneous Items';
+        unitTypeCounts.set(ut, (unitTypeCounts.get(ut) || 0) + 1);
+      }
+      const unitTypeOptions = Array.from(unitTypeCounts.entries()).sort((a, b) => b[1] - a[1]);
+
       const filteredAssets = assets.filter((a) => {
-        if (stFilter && a.mapped_status !== stFilter) return false;
+        const br = getAssetBranch(a);
+        const effStatus = a.in_maintenance === 1 ? 'Maintenance' : (a.mapped_status || 'Available');
+        const ut = a.unit_type || a.group_name || 'Miscellaneous Items';
+        if (brFilter && br !== brFilter) return false;
+        if (stFilter && effStatus !== stFilter) return false;
+        if (utFilter && ut !== utFilter) return false;
         if (q) {
-          const hay = `${a.name} ${a.identifier || ''} ${a.sequence_num || ''} ${a.group_name || ''} ${a.location_name || ''} ${a.checked_out_to || ''}`.toLowerCase();
+          const hay = `${a.name} ${a.identifier || ''} ${a.sequence_num || ''} ${ut} ${a.group_name || ''} ${a.location_name || ''} ${a.checked_out_to || ''}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
       });
 
-      const avail = assets.filter((a) => a.mapped_status === 'Available').length;
-      const onRent = assets.filter((a) => a.mapped_status === 'On Rent').length;
-      const maint = assets.filter((a) => a.mapped_status === 'Maintenance' || a.in_maintenance === 1).length;
-      const matched = assets.filter((a) => a.matched_equipment_id).length;
-
       const rowsHtml = filteredAssets.length
         ? filteredAssets
-            .slice(0, 200)
-            .map(
-              (a) => `
-              <tr>
-                <td>
-                  <strong>${escapeHtml(a.name)}</strong>
-                  <div class="admin-unit-sub">EZR #${escapeHtml(a.sequence_num || a.ezr_asset_id)}${a.identifier ? ` · ID: ${escapeHtml(a.identifier)}` : ''}</div>
-                </td>
-                <td>${escapeHtml(a.group_name || '—')}</td>
-                <td>${escapeHtml(a.location_name || '—')}</td>
-                <td>
-                  <span class="status-badge status-${escapeHtml(a.mapped_status === 'On Rent' ? 'Contacted' : a.mapped_status === 'Maintenance' ? 'New' : 'Available')}">${escapeHtml(a.mapped_status)}</span>
-                  <div class="admin-unit-sub">${escapeHtml(a.ezr_status || '')}</div>
-                </td>
-                <td>${escapeHtml(a.checked_out_to || a.maintenance_note || '—')}</td>
-                <td>
-                  ${a.matched_equipment_id ? `<span class="analytics-live-badge">Matched Unit #${a.matched_equipment_id}</span>` : `<span style="color:#94a3b8;font-size:12px;">EZR Only</span>`}
-                </td>
-              </tr>
-            `
-            )
+            .slice(0, 700)
+            .map((a) => {
+              const br = getAssetBranch(a);
+              const effStatus = a.in_maintenance === 1 ? 'Maintenance' : (a.mapped_status || 'Available');
+              const ut = a.unit_type || a.group_name || '—';
+              const yardBadge =
+                br === 'Manchester'
+                  ? `<span class="yard-pill yard-pill--manchester">Manchester Yard</span>`
+                  : br === 'Hermon'
+                    ? `<span class="yard-pill yard-pill--hermon">Hermon Yard</span>`
+                    : `<span class="yard-pill yard-pill--other">${escapeHtml(a.location_name || 'Unassigned')}</span>`;
+              return `
+                <tr>
+                  <td>
+                    <strong>${escapeHtml(a.name)}</strong>
+                    <div class="admin-unit-sub">EZR #${escapeHtml(a.sequence_num || a.ezr_asset_id)}${a.identifier ? ` · Stock: ${escapeHtml(a.identifier)}` : ''}</div>
+                  </td>
+                  <td>${escapeHtml(ut)}</td>
+                  <td>${yardBadge}</td>
+                  <td>
+                    <span class="status-badge status-${escapeHtml(effStatus === 'On Rent' ? 'Contacted' : effStatus === 'Maintenance' ? 'New' : 'Available')}">${escapeHtml(effStatus)}</span>
+                    <div class="admin-unit-sub">${escapeHtml(a.ezr_status || '')}</div>
+                  </td>
+                  <td>${escapeHtml(a.checked_out_to || a.maintenance_note || (effStatus === 'Available' ? `Sitting at ${br === 'Other' ? (a.location_name || 'Yard') : `${br} Yard`}` : '—'))}</td>
+                  <td>
+                    ${a.matched_equipment_id ? `<span class="analytics-live-badge">Web Unit #${a.matched_equipment_id}</span>` : `<span style="color:#94a3b8;font-size:12px;">EZR Asset</span>`}
+                  </td>
+                </tr>
+              `;
+            })
             .join('')
-        : `<tr><td colspan="6" style="text-align:center;padding:34px;color:#64748b;">No EZRentOut assets synced yet.</td></tr>`;
+        : `<tr><td colspan="6" style="text-align:center;padding:34px;color:#64748b;">No EZRentOut assets match the selected yard / status filters.</td></tr>`;
 
       return `
+        <!-- LIVE MANCHESTER vs HERMON YARD BREAKDOWN CARDS -->
+        <div class="yard-summary-grid">
+          <div class="yard-summary-card yard-summary-card--manchester ${brFilter === 'Manchester' ? 'is-active' : ''}">
+            <div class="yard-summary-head">
+              <div>
+                <h4>Manchester Yard (EZRentOut Live)</h4>
+                <div class="yard-summary-sub">${manAssets.length} total machines assigned to Manchester</div>
+              </div>
+              <span class="yard-summary-avail"><strong>${manAvail}</strong> sitting avail</span>
+            </div>
+            <div class="yard-summary-stats">
+              <span>Available: <strong style="color:#15803d;">${manAvail}</strong></span>
+              <span>On Rent: <strong style="color:#c8102e;">${manRent}</strong></span>
+              <span>Maintenance: <strong style="color:#d97706;">${manMaint}</strong></span>
+            </div>
+            <div class="admin-btn-group" style="margin-top:10px;">
+              <button type="button" class="admin-btn admin-btn--sm" data-yard-quick="Manchester|Available">Sitting in Manchester (${manAvail})</button>
+              <button type="button" class="admin-btn admin-btn--sm" data-yard-quick="Manchester|On Rent">On Rent (${manRent})</button>
+              <button type="button" class="admin-btn admin-btn--sm" data-yard-quick="Manchester|">All (${manAssets.length})</button>
+            </div>
+          </div>
+
+          <div class="yard-summary-card yard-summary-card--hermon ${brFilter === 'Hermon' ? 'is-active' : ''}">
+            <div class="yard-summary-head">
+              <div>
+                <h4>Hermon Yard (EZRentOut Live)</h4>
+                <div class="yard-summary-sub">${herAssets.length} total machines assigned to Hermon</div>
+              </div>
+              <span class="yard-summary-avail"><strong>${herAvail}</strong> sitting avail</span>
+            </div>
+            <div class="yard-summary-stats">
+              <span>Available: <strong style="color:#15803d;">${herAvail}</strong></span>
+              <span>On Rent: <strong style="color:#c8102e;">${herRent}</strong></span>
+              <span>Maintenance: <strong style="color:#d97706;">${herMaint}</strong></span>
+            </div>
+            <div class="admin-btn-group" style="margin-top:10px;">
+              <button type="button" class="admin-btn admin-btn--sm" data-yard-quick="Hermon|Available">Sitting in Hermon (${herAvail})</button>
+              <button type="button" class="admin-btn admin-btn--sm" data-yard-quick="Hermon|On Rent">On Rent (${herRent})</button>
+              <button type="button" class="admin-btn admin-btn--sm" data-yard-quick="Hermon|">All (${herAssets.length})</button>
+            </div>
+          </div>
+        </div>
+
         <div class="admin-panel">
           <div class="admin-toolbar">
             <div class="admin-toolbar-row">
               <div class="admin-filter-group">
                 <div class="analytics-segmented">
                   <button type="button" class="analytics-seg-btn" data-crm-orders-mode="orders">Rental Orders (${orders.length})</button>
-                  <button type="button" class="analytics-seg-btn active" data-crm-orders-mode="assets">Live Asset Status (${assets.length})</button>
+                  <button type="button" class="analytics-seg-btn active" data-crm-orders-mode="assets">Live Yard Fleet (${assets.length})</button>
                 </div>
-                <input type="search" id="crm-order-search" class="admin-search-input" placeholder="Search asset name, stock #, group, customer…" value="${escapeHtml(state.adminCrmOrderSearch || '')}" />
+                <input type="search" id="crm-order-search" class="admin-search-input" placeholder="Search unit name, stock #, type, customer…" value="${escapeHtml(state.adminCrmOrderSearch || '')}" />
+                <select id="crm-asset-branch" class="admin-select">
+                  <option value="">All Yards (${assets.length})</option>
+                  <option value="Manchester" ${brFilter === 'Manchester' ? 'selected' : ''}>Manchester Yard (${manAssets.length})</option>
+                  <option value="Hermon" ${brFilter === 'Hermon' ? 'selected' : ''}>Hermon Yard (${herAssets.length})</option>
+                  ${othAssets.length ? `<option value="Other" ${brFilter === 'Other' ? 'selected' : ''}>Other / Off-Site (${othAssets.length})</option>` : ''}
+                </select>
                 <select id="crm-order-status" class="admin-select">
                   <option value="">All Statuses</option>
-                  <option value="Available" ${stFilter === 'Available' ? 'selected' : ''}>Available (${avail})</option>
+                  <option value="Available" ${stFilter === 'Available' ? 'selected' : ''}>Sitting Available (${avail})</option>
                   <option value="On Rent" ${stFilter === 'On Rent' ? 'selected' : ''}>On Rent (${onRent})</option>
                   <option value="Maintenance" ${stFilter === 'Maintenance' ? 'selected' : ''}>Maintenance (${maint})</option>
                 </select>
+                <select id="crm-asset-unittype" class="admin-select">
+                  <option value="">All Unit Types</option>
+                  ${unitTypeOptions
+                    .map(
+                      ([ut, cnt]) =>
+                        `<option value="${escapeHtml(ut)}" ${utFilter === ut ? 'selected' : ''}>${escapeHtml(ut)} (${cnt})</option>`
+                    )
+                    .join('')}
+                </select>
               </div>
-              <span style="font-size:12.5px;color:#475569;font-weight:700;">${matched} matched to website fleet</span>
+              <div class="admin-btn-group">
+                <span style="font-size:12.5px;color:#475569;font-weight:700;">Showing ${filteredAssets.length} of ${assets.length}</span>
+                <button type="button" class="admin-btn admin-btn--sm" id="crm-export-assets-btn">⬇ Export Yard CSV</button>
+              </div>
             </div>
           </div>
           <div class="admin-table-wrap">
             <table class="admin-table">
               <thead>
                 <tr>
-                  <th>EZRentOut Asset</th>
-                  <th>Group</th>
-                  <th>Location</th>
+                  <th>EZRentOut Machine / Asset</th>
+                  <th>Unit Type</th>
+                  <th>Current Yard</th>
                   <th>Live Status</th>
-                  <th>Rented To / Maintenance Note</th>
-                  <th>Website Fleet Link</th>
+                  <th>Location / Rented To / Note</th>
+                  <th>Website Link</th>
                 </tr>
               </thead>
               <tbody>${rowsHtml}</tbody>
@@ -2444,6 +2547,63 @@
       ordStatus.addEventListener('change', (e) => {
         state.adminCrmOrderStatus = e.target.value;
         rerender();
+      });
+    }
+
+    const assetBranchSel = document.getElementById('crm-asset-branch');
+    if (assetBranchSel) {
+      assetBranchSel.addEventListener('change', (e) => {
+        state.adminCrmAssetBranch = e.target.value;
+        rerender();
+      });
+    }
+
+    const assetUtSel = document.getElementById('crm-asset-unittype');
+    if (assetUtSel) {
+      assetUtSel.addEventListener('change', (e) => {
+        state.adminCrmAssetUnitType = e.target.value;
+        rerender();
+      });
+    }
+
+    document.querySelectorAll('[data-yard-quick]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const [br, st] = (btn.getAttribute('data-yard-quick') || '|').split('|');
+        state.adminCrmAssetBranch = br || '';
+        state.adminCrmOrderStatus = st || '';
+        rerender();
+      });
+    });
+
+    const expAssetsBtn = document.getElementById('crm-export-assets-btn');
+    if (expAssetsBtn) {
+      expAssetsBtn.addEventListener('click', () => {
+        const list = (state.adminCrm && state.adminCrm.assets) || [];
+        const headers = ['name', 'stock_identifier', 'unit_type', 'location_name', 'live_status', 'ezr_status', 'checked_out_to', 'maintenance_note'];
+        const rows = [headers.join(',')];
+        for (const a of list) {
+          const vals = [
+            a.name || '',
+            a.identifier || a.sequence_num || '',
+            a.unit_type || a.group_name || '',
+            a.location_name || '',
+            a.in_maintenance === 1 ? 'Maintenance' : (a.mapped_status || 'Available'),
+            a.ezr_status || '',
+            a.checked_out_to || '',
+            a.maintenance_note || ''
+          ];
+          rows.push(vals.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(','));
+        }
+        const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `mer-yard-fleet-locations-${new Date().toISOString().slice(0, 10)}.csv`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        showToast('Live yard fleet inventory exported to CSV.');
       });
     }
   }
