@@ -3,8 +3,8 @@
 const HOMEPAGE_CATEGORIES = [
   { id: 1, label: 'Excavators', filter: 'Excavators' },
   { id: 2, label: 'Excavator Attachments', filter: 'Excavator Attachments' },
-  { id: 3, label: 'Skid Steer Loaders', filter: 'Skid Steer Loaders' },
-  { id: 4, label: 'Compact Track Loaders', filter: 'Compact Track Loaders' },
+  { id: 3, label: 'Skid Steer Loaders', filter: 'Skid Steer Loaders', image: '/images/categories/skid-steer-loaders.png' },
+  { id: 4, label: 'Compact Track Loaders', filter: 'Compact Track Loaders', image: '/images/categories/compact-track-loaders.png' },
   { id: 5, label: 'Mini Skid Steers', filter: 'Mini Skid Steers' },
   { id: 6, label: 'Skid Steer/CTL Attachments', filter: 'Skid Steer/CTL Attachments' },
   { id: 7, label: 'Trenchers', filter: 'Trenchers' },
@@ -61,6 +61,7 @@ const BRAND_PARTNERS = [
 const state = {
   equipment: [],
   settings: {},
+  categoryImages: {},
   filters: {
     q: '',
     category: '',
@@ -73,11 +74,142 @@ const state = {
     perPage: 15,
     moreExpanded: false
   },
-  adminToken: sessionStorage.getItem('mer_admin_token') || '',
-  adminTab: 'inventory',
+  adminUser: null,
+  adminSessionChecked: false,
+  adminAllowedEmails: [],
+  adminTab: 'crm',
   adminLeads: [],
-  adminSearch: ''
+  adminLeadsLoaded: false,
+  adminSearch: '',
+  adminCategory: '',
+  adminBranch: '',
+  adminStatus: '',
+  adminSort: 'featured',
+  adminPage: 1,
+  adminPerPage: 25,
+  adminSelectedIds: [],
+  adminLeadSearch: '',
+  adminLeadStatus: '',
+  adminLeadType: '',
+  adminLeadBranch: '',
+  adminTileSearch: '',
+  adminTileFilter: '',
+  adminAnalytics: null,
+  adminAnalyticsLoaded: false,
+  adminAnalyticsRange: '30d',
+  adminWeeklyWindow: '12w',
+  adminWeeklyChartMode: 'revenue',
+  adminUnitTypeSort: 'revenue',
+  adminUnitTypeSegment: 'all',
+  adminUnitTypeChartMetric: 'revenue',
+  adminEzrSankeyView: 'fleet_util',
+  adminEzrSankeyMetric: 'revenue',
+  adminSecondarySankeyView: 'journey',
+  adminSankeyWeight: 'units',
+  adminSankeyRight: 'tier',
+  adminFunnelMode: 'journey',
+  adminCatBarMode: 'daily',
+  adminDemandSubTab: 'units',
+  adminAnalyticsPreview: false,
+  adminEzrPreview: false,
+  adminCrm: null,
+  adminCrmLoaded: false,
+  adminCrmSubTab: 'customers',
+  adminCrmSearch: '',
+  adminCrmTypeFilter: '',
+  adminCrmTierFilter: '',
+  adminCrmSort: 'spend',
+  adminCrmTaskFilter: 'open',
+  adminCrmOrdersMode: 'orders',
+  adminCrmOrderSearch: '',
+  adminCrmOrderStatus: '',
+  adminCrmAssetBranch: '',
+  adminCrmAssetUnitType: '',
+  adminCrmSelectedAccountId: null,
+  adminCrmApplyFleet: true,
+  adminCrmSyncPreset: '30d',
+  adminCrmSyncFrom: '',
+  adminCrmSyncTo: '',
+  adminCrmSyncIncludeOrders: true,
+  adminCrmSyncIncludeAssets: true,
+  adminCrmSyncIncludeAccounts: true,
+  adminCrmSyncIncludeRefs: true,
+  adminCrmSyncCancelRequested: false,
+  adminCrmSyncing: false,
+  adminCrmSyncProgress: null
 };
+
+// First-party privacy-friendly visitor telemetry (zero cookies, zero PII, skips /admin)
+function getAnalyticsSessionId() {
+  try {
+    let sid = sessionStorage.getItem('mer_sid');
+    if (!sid) {
+      sid = `s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+      sessionStorage.setItem('mer_sid', sid);
+    }
+    return sid;
+  } catch {
+    return 'anon';
+  }
+}
+
+function getAnalyticsReferrerSource() {
+  try {
+    const cached = sessionStorage.getItem('mer_ref_src');
+    if (cached) return cached;
+    const params = new URLSearchParams(window.location.search || '');
+    const utm = (params.get('utm_source') || '').toLowerCase();
+    const ref = (document.referrer || '').toLowerCase();
+    let src = 'Direct';
+    if (utm.includes('google') || ref.includes('google.')) src = 'Google';
+    else if (utm.includes('facebook') || utm === 'fb' || ref.includes('facebook.') || ref.includes('fb.com')) src = 'Facebook';
+    else if (utm.includes('instagram') || utm === 'ig' || ref.includes('instagram.')) src = 'Instagram';
+    else if (utm.includes('bing') || utm.includes('yahoo') || ref.includes('bing.') || ref.includes('yahoo.')) src = 'Bing/Yahoo';
+    else if (ref.includes('sr1companies.com')) src = 'SR1 Companies';
+    else if (ref && !ref.includes(window.location.hostname.toLowerCase())) src = 'Referral';
+    sessionStorage.setItem('mer_ref_src', src);
+    return src;
+  } catch {
+    return 'Direct';
+  }
+}
+
+function getAnalyticsDeviceType() {
+  const w = window.innerWidth || 1280;
+  if (w < 768) return 'Mobile';
+  if (w < 1024) return 'Tablet';
+  return 'Desktop';
+}
+
+function trackAnalyticsEvent(eventType, details = {}) {
+  try {
+    const curPath = (window.location.pathname || '/').toLowerCase();
+    if (curPath.startsWith('/admin')) return;
+    const payload = JSON.stringify({
+      session_id: getAnalyticsSessionId(),
+      event_type: eventType,
+      path: details.path || window.location.pathname || '/',
+      category: details.category || '',
+      equipment_id: details.equipment_id || null,
+      equipment_title: details.equipment_title || '',
+      label: details.label || '',
+      referrer_source: getAnalyticsReferrerSource(),
+      device_type: getAnalyticsDeviceType()
+    });
+    if (details.useBeacon && navigator.sendBeacon) {
+      navigator.sendBeacon('/api/analytics/event', new Blob([payload], { type: 'application/json' }));
+    } else {
+      fetch('/api/analytics/event', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: payload,
+        keepalive: true
+      }).catch(() => {});
+    }
+  } catch {
+    // never interrupt UX
+  }
+}
 
 // Format currency helper
 function fmtMoney(val) {
@@ -93,15 +225,81 @@ function escapeHtml(str) {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function sanitizeUrl(raw, fallback = '/images/categories/cta1.svg') {
+  if (!raw) return fallback;
+  const val = String(raw).trim();
+  if (val.startsWith('/') && !val.startsWith('//')) return val;
+  try {
+    const u = new URL(val);
+    if (u.protocol === 'https:' || u.protocol === 'http:') return u.toString();
+  } catch {
+    // invalid URL
+  }
+  return fallback;
+}
+
+const SAFE_RESUME_PREFIXES = [
+  'data:application/pdf;base64,',
+  'data:application/msword;base64,',
+  'data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,',
+  'data:text/plain;base64,'
+];
+
+function isSafeResumeData(raw) {
+  if (!raw || typeof raw !== 'string') return false;
+  return SAFE_RESUME_PREFIXES.some((p) => raw.startsWith(p));
+}
+
+function adminFetch(url, options = {}) {
+  const headers = {
+    'X-Requested-With': 'MER-Admin',
+    ...(options.headers || {})
+  };
+  return fetch(url, {
+    ...options,
+    credentials: 'same-origin',
+    headers
+  });
+}
+
+function getCategoryTileImageInfo(cat) {
+  const override = state.categoryImages && state.categoryImages[String(cat.id)];
+  const fallbackSvg = `/images/categories/cta${cat.id}.svg`;
+  if (override && override.url) {
+    return {
+      primaryUrl: sanitizeUrl(override.url, fallbackSvg),
+      fallbackUrl: fallbackSvg,
+      isCustom: true,
+      source: override.source || 'upload'
+    };
+  }
+  if (cat.image) {
+    return {
+      primaryUrl: sanitizeUrl(cat.image, fallbackSvg),
+      fallbackUrl: fallbackSvg,
+      isCustom: false,
+      source: 'built-in'
+    };
+  }
+  return {
+    primaryUrl: `https://www.maineequipmentrentals.com/images/maineequipmentrentals-bg-cta${cat.id}.jpg`,
+    fallbackUrl: fallbackSvg,
+    isCustom: false,
+    source: 'default'
+  };
 }
 
 // Fetch initial data from API
 async function loadInitialData() {
   try {
-    const [eqRes, setRes] = await Promise.all([
+    const [eqRes, setRes, imgRes] = await Promise.all([
       fetch('/api/equipment'),
-      fetch('/api/settings')
+      fetch('/api/settings'),
+      fetch('/api/category-images')
     ]);
     if (eqRes.ok) {
       const data = await eqRes.json();
@@ -111,9 +309,25 @@ async function loadInitialData() {
       const sData = await setRes.json();
       state.settings = sData.settings || {};
     }
+    if (imgRes.ok) {
+      const iData = await imgRes.json();
+      state.categoryImages = iData.images || {};
+    }
   } catch (err) {
     console.error('Error loading initial data:', err);
   }
+}
+
+function syncInventoryFiltersFromParams(params, categoryKey = 'category') {
+  state.filters.q = params.get('q') || '';
+  state.filters.category = params.get(categoryKey) || '';
+  state.filters.vehicleType = params.get('vt') || '';
+  state.filters.make = params.get('make') || '';
+  state.filters.location = params.get('location') || '';
+  state.filters.fuelType = params.get('fuel') || '';
+  state.filters.sortBy = params.get('sort') || 'featured';
+  state.filters.page = 1;
+  state.filters.moreExpanded = Boolean(state.filters.fuelType);
 }
 
 // Normalize legacy DealerSpike paths into clean routes
@@ -130,15 +344,7 @@ function resolveRoute(pathname, search) {
     if (page === 'xinventorymap') {
       return { view: 'sitemap' };
     }
-    if (params.get('filter')) {
-      state.filters.category = params.get('filter');
-    }
-    if (params.get('make')) {
-      state.filters.make = params.get('make');
-    }
-    if (params.get('vt')) {
-      state.filters.vehicleType = params.get('vt');
-    }
+    syncInventoryFiltersFromParams(params, 'filter');
     return { view: 'inventory' };
   }
 
@@ -163,11 +369,7 @@ function resolveRoute(pathname, search) {
     return { view: 'detail', id };
   }
   if (p === '/inventory') {
-    if (params.get('category')) state.filters.category = params.get('category');
-    if (params.get('make')) state.filters.make = params.get('make');
-    if (params.get('vt')) state.filters.vehicleType = params.get('vt');
-    if (params.get('location')) state.filters.location = params.get('location');
-    if (params.get('q')) state.filters.q = params.get('q');
+    syncInventoryFiltersFromParams(params, 'category');
     return { view: 'inventory' };
   }
 
@@ -179,15 +381,6 @@ function navigateTo(url, push = true) {
     window.history.pushState({}, '', url);
   }
   const parsed = new URL(url, window.location.origin);
-  // Reset filters only when navigating cleanly to /inventory with new query params
-  if (parsed.pathname === '/inventory' && parsed.search) {
-    state.filters.category = parsed.searchParams.get('category') || '';
-    state.filters.make = parsed.searchParams.get('make') || '';
-    state.filters.vehicleType = parsed.searchParams.get('vt') || '';
-    state.filters.location = parsed.searchParams.get('location') || '';
-    state.filters.q = parsed.searchParams.get('q') || '';
-    state.filters.page = 1;
-  }
   const route = resolveRoute(parsed.pathname, parsed.search);
   renderView(route);
   window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -240,9 +433,11 @@ function renderView(route) {
     case 'locations':
       document.title = 'Hours & Locations | Maine Equipment Rentals';
       root.innerHTML = renderLocationsOverview();
+      bindLocationsEvents();
       break;
     case 'location-branch':
       root.innerHTML = renderBranchLocationView(route.branch);
+      bindLocationsEvents();
       break;
     case 'careers':
       document.title = 'Careers | Maine Equipment Rentals';
@@ -277,21 +472,44 @@ function renderView(route) {
     case 'admin':
       document.title = 'Admin Portal | Maine Equipment Rentals';
       renderAdminView(root);
-      break;
+      return;
     default:
       root.innerHTML = renderHomeView();
       bindHomeEvents();
+  }
+
+  // Record first-party pageview & high-intent detail/price-sheet telemetry
+  const curPath = window.location.pathname || '/';
+  if (route.view === 'detail') {
+    const unit = state.equipment.find(
+      (u) => String(u.id) === String(route.id) || String(u.legacy_oid) === String(route.id)
+    );
+    trackAnalyticsEvent('pageview', { path: curPath, category: unit ? unit.category : '' });
+    if (unit) {
+      trackAnalyticsEvent('unit_view', {
+        path: curPath,
+        category: unit.category || '',
+        equipment_id: unit.id,
+        equipment_title: unit.title || ''
+      });
+    }
+  } else if (route.view === 'inventory') {
+    trackAnalyticsEvent('pageview', { path: curPath, category: state.filters.category || '' });
+  } else if (route.view === 'price-sheet') {
+    trackAnalyticsEvent('pageview', { path: curPath });
+    trackAnalyticsEvent('price_sheet_click', { path: curPath, label: 'Interactive Price Sheet' });
+  } else {
+    trackAnalyticsEvent('pageview', { path: curPath });
   }
 }
 
 // 1. HOME VIEW
 function renderHomeView() {
   const tilesHtml = HOMEPAGE_CATEGORIES.map((cat) => {
-    const liveUrl = `https://www.maineequipmentrentals.com/images/maineequipmentrentals-bg-cta${cat.id}.jpg`;
-    const localUrl = `/images/categories/cta${cat.id}.svg`;
+    const info = getCategoryTileImageInfo(cat);
     return `
       <li class="cta-tile" data-category="${escapeHtml(cat.filter)}" role="button" tabindex="0" title="${escapeHtml(cat.label)} for rent in Manchester and Hermon, ME">
-        <div class="cta-tile-bg" style="background-image: url('${liveUrl}'), url('${localUrl}');"></div>
+        <div class="cta-tile-bg" style="background-image: url('${escapeHtml(info.primaryUrl)}'), url('${escapeHtml(info.fallbackUrl)}');"></div>
         <div class="cta-tile-text">
           <span class="cta-first-line">Browse</span>
           <span class="cta-second-line">${escapeHtml(cat.label)}</span>
@@ -302,10 +520,10 @@ function renderHomeView() {
 
   const brandsHtml = BRAND_PARTNERS.map((b) => {
     const localImg = `/images/brands/${b.slug}.svg`;
-    const imgSrc = b.remote || localImg;
+    const imgSrc = sanitizeUrl(b.remote || localImg, localImg);
     return `
       <div class="brand-card" data-make="${escapeHtml(b.name)}" role="button" tabindex="0" title="${escapeHtml(b.name)} rentals in Manchester and Hermon, ME">
-        <img src="${imgSrc}" alt="${escapeHtml(b.name)}" onerror="this.onerror=null;this.src='${localImg}';" />
+        <img src="${escapeHtml(imgSrc)}" alt="${escapeHtml(b.name)}" data-fallback-src="${escapeHtml(localImg)}" />
       </div>
     `;
   }).join('');
@@ -371,21 +589,15 @@ function bindHomeEvents() {
     searchForm.addEventListener('submit', (e) => {
       e.preventDefault();
       const q = document.getElementById('hero-search-input').value.trim();
-      state.filters.q = q;
-      state.filters.category = '';
-      state.filters.make = '';
-      state.filters.page = 1;
-      navigateTo(`/inventory?q=${encodeURIComponent(q)}`);
+      if (q) trackAnalyticsEvent('search', { path: '/', label: q });
+      navigateTo(q ? `/inventory?q=${encodeURIComponent(q)}` : '/inventory');
     });
   }
 
   document.querySelectorAll('.cta-tile').forEach((tile) => {
     const handler = () => {
       const cat = tile.getAttribute('data-category');
-      state.filters.category = cat;
-      state.filters.make = '';
-      state.filters.q = '';
-      state.filters.page = 1;
+      trackAnalyticsEvent('category_click', { path: '/', category: cat, label: cat });
       navigateTo(`/inventory?category=${encodeURIComponent(cat)}`);
     };
     tile.addEventListener('click', handler);
@@ -400,10 +612,7 @@ function bindHomeEvents() {
   document.querySelectorAll('.brand-card').forEach((card) => {
     const handler = () => {
       const make = card.getAttribute('data-make');
-      state.filters.make = make;
-      state.filters.category = '';
-      state.filters.q = '';
-      state.filters.page = 1;
+      trackAnalyticsEvent('brand_click', { path: '/', label: make });
       navigateTo(`/inventory?make=${encodeURIComponent(make)}`);
     };
     card.addEventListener('click', handler);
@@ -431,12 +640,8 @@ function getFilteredEquipment() {
   }
 
   if (f.category) {
-    const cLower = f.category.toLowerCase();
-    list = list.filter((item) => {
-      const itemCat = (item.category || '').toLowerCase();
-      const itemSub = (item.subcategory || '').toLowerCase();
-      return itemCat === cLower || itemCat.includes(cLower) || cLower.includes(itemCat) || itemSub.includes(cLower);
-    });
+    const cLower = f.category.trim().toLowerCase();
+    list = list.filter((item) => (item.category || '').trim().toLowerCase() === cLower);
   }
 
   if (f.vehicleType) {
@@ -447,11 +652,6 @@ function getFilteredEquipment() {
   if (f.make) {
     const mLower = f.make.toLowerCase();
     list = list.filter((item) => (item.make || '').toLowerCase().includes(mLower));
-  }
-
-  if (f.location) {
-    const locLower = f.location.toLowerCase();
-    list = list.filter((item) => (item.location || '').toLowerCase().includes(locLower));
   }
 
   if (f.fuelType) {
@@ -500,7 +700,6 @@ function renderInventoryView() {
   if (state.filters.category) pills.push({ key: 'category', label: `Category: ${state.filters.category}` });
   if (state.filters.vehicleType) pills.push({ key: 'vehicleType', label: `Type: ${state.filters.vehicleType}` });
   if (state.filters.make) pills.push({ key: 'make', label: `Make: ${state.filters.make}` });
-  if (state.filters.location) pills.push({ key: 'location', label: `Branch: ${state.filters.location}` });
   if (state.filters.fuelType) pills.push({ key: 'fuelType', label: `Fuel: ${state.filters.fuelType}` });
 
   const pillsHtml = pills.length
@@ -573,12 +772,6 @@ function renderInventoryView() {
             ${allVehicleTypes.map((vt) => `<option value="${escapeHtml(vt)}" ${state.filters.vehicleType.toLowerCase() === vt.toLowerCase() ? 'selected' : ''}>${escapeHtml(vt)}</option>`).join('')}
           </select>
 
-          <select id="filter-location" class="filter-select" aria-label="Filter by Location">
-            <option value="">(All Locations — Manchester &amp; Hermon)</option>
-            <option value="Manchester" ${state.filters.location === 'Manchester' ? 'selected' : ''}>Manchester, ME (207.621.2160)</option>
-            <option value="Hermon" ${state.filters.location === 'Hermon' ? 'selected' : ''}>Hermon, ME (207.605.0320)</option>
-          </select>
-
           <select id="filter-category" class="filter-select" aria-label="Filter by Category">
             <option value="">(All Categories)</option>
             ${allCategories.map((c) => `<option value="${escapeHtml(c)}" ${state.filters.category.toLowerCase() === c.toLowerCase() ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}
@@ -638,10 +831,10 @@ function renderUnitCard(unit) {
           ${unit.is_new ? '<span class="unit-badge-new">New</span>' : ''}
           <span class="unit-badge-branch">${escapeHtml(unit.location || 'Manchester & Hermon')}</span>
           <img
-            src="${escapeHtml(unit.image_url || '/images/categories/cta1.svg')}"
+            src="${escapeHtml(sanitizeUrl(unit.image_url, '/images/categories/cta1.svg'))}"
             alt="${escapeHtml(unit.title)} ${escapeHtml(unit.location)} Maine"
             loading="lazy"
-            onerror="if(this.src.includes('/v1/800x600/')){this.src=this.src.replace('/v1/800x600/','/v1/300x225/');}else{this.onerror=null;this.src='/images/categories/cta1.svg';}"
+            data-fallback-equipment="1"
           />
         </a>
         <a href="${detailUrl}" data-nav="${detailUrl}" class="unit-more-info-bar">
@@ -680,9 +873,6 @@ function renderUnitCard(unit) {
         </div>
 
         <div class="unit-actions-bar">
-          <button type="button" class="unit-action-btn" data-open-lead="quote" data-unit-id="${unit.id}">
-            <span>💬</span> GET A QUOTE
-          </button>
           <button type="button" class="unit-action-btn" data-open-lead="availability" data-unit-id="${unit.id}">
             <span>📅</span> CHECK AVAILABILITY
           </button>
@@ -733,7 +923,6 @@ function bindInventoryEvents() {
 
   bindSelect('inv-sort-select', 'sortBy');
   bindSelect('filter-vt', 'vehicleType');
-  bindSelect('filter-location', 'location');
   bindSelect('filter-category', 'category');
   bindSelect('filter-make', 'make');
   bindSelect('filter-fuel', 'fuelType');
@@ -822,15 +1011,15 @@ function renderDetailView(idOrOid) {
       <div class="detail-main-grid">
         <div class="detail-photo-box">
           <img
-            src="${escapeHtml(unit.image_url || '/images/categories/cta1.svg')}"
+            src="${escapeHtml(sanitizeUrl(unit.image_url, '/images/categories/cta1.svg'))}"
             alt="${escapeHtml(unit.title)}"
-            onerror="if(this.src.includes('/v1/800x600/')){this.src=this.src.replace('/v1/800x600/','/v1/300x225/');}else{this.onerror=null;this.src='/images/categories/cta1.svg';}"
+            data-fallback-equipment="1"
           />
         </div>
 
         <div>
           <div class="detail-price-headline">
-            Rental Price - <strong>Click for a Quote</strong>
+            Rental Rates
           </div>
 
           <div class="detail-rates-box">
@@ -853,9 +1042,6 @@ function renderDetailView(idOrOid) {
           </div>
 
           <div class="detail-cta-stack">
-            <button type="button" class="detail-stack-btn" data-open-lead="quote" data-unit-id="${unit.id}">
-              <span>💬 GET A QUOTE</span> <span>&#9654;</span>
-            </button>
             <button type="button" class="detail-stack-btn" data-open-lead="availability" data-unit-id="${unit.id}">
               <span>📅 CHECK AVAILABILITY</span> <span>&#9654;</span>
             </button>
@@ -1124,117 +1310,412 @@ function renderReserveView() {
   `;
 }
 
-// 8. LOCATIONS OVERVIEW & BRANCH PAGES (Matches step_67_media_0.png)
+// 8. LOCATIONS OVERVIEW & BRANCH PAGES
+const MER_LOCATIONS = {
+  manchester: {
+    key: 'manchester',
+    city: 'Manchester',
+    regionLabel: 'Central Maine Headquarters',
+    street: '22 Range Way',
+    cityStateZip: 'Manchester, ME 04351',
+    fullAddress: '22 Range Way, Manchester, ME 04351',
+    settingPhoneKey: 'manchester_phone',
+    defaultPhone: '207.621.2160',
+    coordsDisplay: '44.3238° N, 69.8455° W',
+    mapEmbed: 'https://www.google.com/maps/embed?origin=mfe&pb=!1m3!2m1!1sMaine+Equipment+Rentals,+22+Range+Way,+Manchester,+ME+04351!6i15',
+    satelliteEmbed: 'https://www.google.com/maps/embed?origin=mfe&pb=!1m4!2m1!1sMaine+Equipment+Rentals,+22+Range+Way,+Manchester,+ME+04351!5e1!6i16',
+    googleMapsUrl: 'https://www.google.com/maps/search/?api=1&query=Maine+Equipment+Rentals,+22+Range+Way,+Manchester,+ME+04351',
+    googleDirectionsUrl: 'https://www.google.com/maps/dir/?api=1&destination=Maine+Equipment+Rentals,+22+Range+Way,+Manchester,+ME+04351',
+    appleMapsUrl: 'https://maps.apple.com/?daddr=22+Range+Way,+Manchester,+ME+04351&q=Maine+Equipment+Rentals',
+    highwayAccess: 'Just off US Route 202 / Western Ave — 5 minutes west of I-95 Exit 109 (Augusta).',
+    directionsLong: 'Conveniently located at 22 Range Way just off US Route 202 / Western Ave, minutes west of Augusta and Interstate 95 (Exit 109). Easy commercial yard access for trailers with staff on-site to assist with loading and tie-downs.',
+    serviceAreas: ['Augusta', 'Waterville', 'Lewiston / Auburn', 'Midcoast', 'Greater Portland', 'Central ME & NH']
+  },
+  hermon: {
+    key: 'hermon',
+    city: 'Hermon',
+    regionLabel: 'Greater Bangor & Northern Maine',
+    street: '21 Freedom Pkwy',
+    cityStateZip: 'Hermon, ME 04401',
+    fullAddress: '21 Freedom Pkwy, Hermon, ME 04401',
+    settingPhoneKey: 'hermon_phone',
+    defaultPhone: '207.605.0320',
+    coordsDisplay: '44.7950° N, 68.8457° W',
+    mapEmbed: 'https://www.google.com/maps/embed?origin=mfe&pb=!1m3!2m1!1sMaine+Equipment+Rentals,+21+Freedom+Pkwy,+Hermon,+ME+04401!6i15',
+    satelliteEmbed: 'https://www.google.com/maps/embed?origin=mfe&pb=!1m4!2m1!1sMaine+Equipment+Rentals,+21+Freedom+Pkwy,+Hermon,+ME+04401!5e1!6i16',
+    googleMapsUrl: 'https://www.google.com/maps/search/?api=1&query=Maine+Equipment+Rentals,+21+Freedom+Pkwy,+Hermon,+ME+04401',
+    googleDirectionsUrl: 'https://www.google.com/maps/dir/?api=1&destination=Maine+Equipment+Rentals,+21+Freedom+Pkwy,+Hermon,+ME+04401',
+    appleMapsUrl: 'https://maps.apple.com/?daddr=21+Freedom+Pkwy,+Hermon,+ME+04401&q=Maine+Equipment+Rentals',
+    highwayAccess: 'Inside Freedom Industrial Park off US Route 2 / Coldbrook Rd — minutes from I-95 Exit 180.',
+    directionsLong: 'Located directly in Freedom Industrial Park off US Route 2 (Coldbrook Road / I-95 Exit 180), providing rapid yard pickup and jobsite delivery across Bangor, Brewer, Orono, Ellsworth, Downeast, and Northern Maine.',
+    serviceAreas: ['Bangor', 'Brewer', 'Orono / Old Town', 'Ellsworth / MDI', 'Downeast', 'Northern Maine']
+  }
+};
+
+const MER_STORE_HOURS = [
+  { day: 'Monday', hours: '7:00 AM – 5:00 PM' },
+  { day: 'Tuesday', hours: '7:00 AM – 5:00 PM' },
+  { day: 'Wednesday', hours: '7:00 AM – 5:00 PM' },
+  { day: 'Thursday', hours: '7:00 AM – 5:00 PM' },
+  { day: 'Friday', hours: '7:00 AM – 5:00 PM' },
+  { day: 'Saturday', hours: '7:00 AM – 11:00 AM' },
+  { day: 'Sunday', hours: 'Closed' }
+];
+
+function getBranchOpenStatus() {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/New_York',
+      weekday: 'long',
+      hour: 'numeric',
+      minute: 'numeric',
+      hour12: false
+    }).formatToParts(new Date());
+    const map = {};
+    parts.forEach((p) => { map[p.type] = p.value; });
+    const day = map.weekday || 'Monday';
+    const hour = Number(map.hour || 0) % 24;
+    const minute = Number(map.minute || 0);
+    const mins = hour * 60 + minute;
+
+    if (day === 'Sunday') {
+      return { isOpen: false, label: 'Closed · Opens Mon 7:00 AM', today: day, bucket: 'sun' };
+    }
+    if (day === 'Saturday') {
+      if (mins >= 420 && mins < 660) {
+        return { isOpen: true, label: 'Open Now · Closes 11:00 AM', today: day, bucket: 'sat' };
+      }
+      if (mins < 420) {
+        return { isOpen: false, label: 'Closed · Opens Today 7:00 AM', today: day, bucket: 'sat' };
+      }
+      return { isOpen: false, label: 'Closed · Opens Mon 7:00 AM', today: day, bucket: 'sat' };
+    }
+    if (mins >= 420 && mins < 1020) {
+      return { isOpen: true, label: 'Open Now · Closes 5:00 PM', today: day, bucket: 'weekday' };
+    }
+    if (mins < 420) {
+      return { isOpen: false, label: 'Closed · Opens Today 7:00 AM', today: day, bucket: 'weekday' };
+    }
+    const nextOpen = day === 'Friday' ? 'Sat 7:00 AM' : 'Tomorrow 7:00 AM';
+    return { isOpen: false, label: `Closed · Opens ${nextOpen}`, today: day, bucket: 'weekday' };
+  } catch {
+    return { isOpen: false, label: 'Mon–Fri 7–5 · Sat 7–11', today: '', bucket: '' };
+  }
+}
+
+function getBranchPhoneInfo(loc) {
+  const display = (state.settings && state.settings[loc.settingPhoneKey]) || loc.defaultPhone;
+  const digits = String(display).replace(/\D/g, '') || loc.defaultPhone.replace(/\D/g, '');
+  return { display, tel: digits };
+}
+
+function getBranchEquipmentCount(city) {
+  const lower = city.toLowerCase();
+  return state.equipment.filter((item) => (item.location || '').toLowerCase().includes(lower)).length;
+}
+
 function renderLocationsOverview() {
+  const status = getBranchOpenStatus();
+  const manchester = MER_LOCATIONS.manchester;
+  const hermon = MER_LOCATIONS.hermon;
+  const mPhone = getBranchPhoneInfo(manchester);
+  const hPhone = getBranchPhoneInfo(hermon);
+
+  const renderCard = (loc) => {
+    const phone = getBranchPhoneInfo(loc);
+    const unitCount = getBranchEquipmentCount(loc.city);
+    return `
+      <article class="loc-branch-card" id="loc-card-${loc.key}">
+        <div class="loc-branch-head">
+          <div>
+            <h2 class="loc-branch-title">${loc.city}, ME</h2>
+            <div class="loc-branch-region">${loc.regionLabel}</div>
+          </div>
+          <span class="loc-status-badge ${status.isOpen ? 'loc-status-badge--open' : 'loc-status-badge--closed'}">
+            <span class="loc-status-dot" aria-hidden="true"></span>
+            ${escapeHtml(status.label)}
+          </span>
+        </div>
+
+        <div class="loc-map-toolbar">
+          <div class="loc-map-toggle" role="group" aria-label="${loc.city} map view mode">
+            <button type="button" class="loc-map-toggle-btn active" data-map-target="loc-map-${loc.key}" data-map-src="${loc.mapEmbed}">Map</button>
+            <button type="button" class="loc-map-toggle-btn" data-map-target="loc-map-${loc.key}" data-map-src="${loc.satelliteEmbed}">Satellite</button>
+          </div>
+          <div class="loc-map-meta">
+            <span>${loc.coordsDisplay}</span>
+            <a href="${loc.googleMapsUrl}" target="_blank" rel="noopener noreferrer" class="loc-map-external">Open in Google Maps ↗</a>
+          </div>
+        </div>
+
+        <div class="loc-map-frame-wrap">
+          <iframe
+            id="loc-map-${loc.key}"
+            class="loc-map-frame"
+            title="Maine Equipment Rentals ${loc.city} Location Map"
+            loading="lazy"
+            referrerpolicy="no-referrer-when-downgrade"
+            allowfullscreen
+            src="${loc.mapEmbed}"
+          ></iframe>
+        </div>
+
+        <div class="loc-branch-body">
+          <div class="loc-info-row">
+            <div>
+              <div class="loc-address-line">${loc.street}, ${loc.cityStateZip}</div>
+              <a href="tel:${phone.tel}" class="loc-phone-link">☎ ${escapeHtml(phone.display)}</a>
+            </div>
+            <button type="button" class="loc-copy-btn" data-copy-address="${escapeHtml(loc.fullAddress)}">
+              Copy Address
+            </button>
+          </div>
+
+          <p class="loc-access-note">${loc.highwayAccess}</p>
+
+          <div class="loc-hours-compact">
+            <div class="loc-hours-pill ${status.bucket === 'weekday' ? 'loc-hours-pill--today' : ''}">
+              <div class="loc-hours-days">Mon – Fri</div>
+              <div class="loc-hours-time">7:00 AM – 5:00 PM</div>
+            </div>
+            <div class="loc-hours-pill ${status.bucket === 'sat' ? 'loc-hours-pill--today' : ''}">
+              <div class="loc-hours-days">Saturday</div>
+              <div class="loc-hours-time">7:00 AM – 11:00 AM</div>
+            </div>
+            <div class="loc-hours-pill ${status.bucket === 'sun' ? 'loc-hours-pill--today' : ''}">
+              <div class="loc-hours-days">Sunday</div>
+              <div class="loc-hours-time">Closed</div>
+            </div>
+          </div>
+
+          <div>
+            <div class="loc-areas-label">Primary Service &amp; Delivery Area</div>
+            <div class="loc-areas-list">
+              ${loc.serviceAreas.map((area) => `<span class="loc-area-chip">${escapeHtml(area)}</span>`).join('')}
+            </div>
+          </div>
+
+          <div class="loc-actions">
+            <a href="${loc.googleDirectionsUrl}" target="_blank" rel="noopener noreferrer" class="btn-red">
+              Get Directions
+            </a>
+            <a href="${loc.appleMapsUrl}" target="_blank" rel="noopener noreferrer" class="loc-btn-outline">
+              Apple Maps
+            </a>
+            <a href="/inventory" data-nav="/inventory" class="btn-filter-dark">
+              Browse Rental Fleet
+            </a>
+            <a href="/locations/${loc.key}" data-nav="/locations/${loc.key}" class="loc-btn-outline">
+              Full Hours &amp; Info
+            </a>
+          </div>
+        </div>
+      </article>
+    `;
+  };
+
   return `
-    <div class="interior-page">
-      <h1 class="interior-h1">Locations</h1>
-      <div class="locations-grid">
-        <div class="location-card">
-          <div class="location-card-header">Location Manchester</div>
-          <iframe
-            title="Maine Equipment Rentals Manchester Map"
-            width="100%"
-            height="320"
-            style="border:0; display:block;"
-            loading="lazy"
-            src="https://www.openstreetmap.org/export/embed.html?bbox=-69.875%2C44.310%2C-69.835%2C44.335&amp;layer=mapnik&amp;marker=44.3228%2C-69.8562"
-          ></iframe>
-          <div class="location-card-body">
-            <h3 style="margin:0 0 6px;">Manchester (Central Maine Headquarters)</h3>
-            <p style="margin:0 0 10px;color:#444;">22 Range Way, Manchester, ME 04351<br/>Phone: <a href="tel:2076212160"><strong>207.621.2160</strong></a></p>
-            <p style="margin:0 0 14px;font-size:14px;color:#555;">Hours: Mon–Fri 7:00 AM – 5:00 PM | Sat 7:00 AM – 11:00 AM | Sun Closed</p>
-            <a href="/locations/manchester" data-nav="/locations/manchester" class="btn-filter-dark">View Store Hours &amp; Directions</a>
+    <div class="loc-page">
+      <section class="loc-hero">
+        <div class="loc-hero-inner">
+          <div>
+            <div class="loc-hero-eyebrow">Manchester &amp; Hermon, Maine</div>
+            <h1 class="loc-hero-title">Locations, Directions &amp; Store Hours</h1>
+            <p class="loc-hero-sub">
+              Two full-service heavy equipment rental yards right off I-95, with fast jobsite delivery across Maine and New Hampshire.
+            </p>
+          </div>
+          <div class="loc-hero-actions">
+            <a href="tel:${mPhone.tel}" class="loc-hero-btn">Manchester: ${escapeHtml(mPhone.display)}</a>
+            <a href="tel:${hPhone.tel}" class="loc-hero-btn">Hermon: ${escapeHtml(hPhone.display)}</a>
+            <a href="/reserve" data-nav="/reserve" class="loc-hero-btn loc-hero-btn--primary">Reserve / Delivery Quote</a>
           </div>
         </div>
+      </section>
 
-        <div class="location-card">
-          <div class="location-card-header">Location Hermon</div>
-          <iframe
-            title="Maine Equipment Rentals Hermon Map"
-            width="100%"
-            height="320"
-            style="border:0; display:block;"
-            loading="lazy"
-            src="https://www.openstreetmap.org/export/embed.html?bbox=-68.905%2C44.790%2C-68.865%2C44.815&amp;layer=mapnik&amp;marker=44.8025%2C-68.8845"
-          ></iframe>
-          <div class="location-card-body">
-            <h3 style="margin:0 0 6px;">Hermon (Greater Bangor / Northern Maine)</h3>
-            <p style="margin:0 0 10px;color:#444;">21 Freedom Pkwy, Hermon, ME 04401<br/>Phone: <a href="tel:2076050320"><strong>207.605.0320</strong></a></p>
-            <p style="margin:0 0 14px;font-size:14px;color:#555;">Hours: Mon–Fri 7:00 AM – 5:00 PM | Sat 7:00 AM – 11:00 AM | Sun Closed</p>
-            <a href="/locations/hermon" data-nav="/locations/hermon" class="btn-filter-dark">View Store Hours &amp; Directions</a>
-          </div>
+      <div class="loc-grid">
+        ${renderCard(manchester)}
+        ${renderCard(hermon)}
+      </div>
+
+      <section class="loc-coverage-strip">
+        <div class="loc-coverage-item">
+          <h3>75–100 Mile Statewide Delivery</h3>
+          <p>
+            Need equipment dropped directly at your jobsite? Our dedicated delivery fleet hauls excavators, skid steers, lifts, and attachments from both Manchester and Hermon across Central Maine, Greater Bangor, Midcoast, Downeast, and into New Hampshire.
+          </p>
         </div>
-      </div>
-
-      <div style="text-align: center;">
-        <a href="/contact" data-nav="/contact" class="ds-submit-btn" style="display:inline-block;">CONTACT US</a>
-      </div>
+        <div class="loc-coverage-item">
+          <h3>Fast Yard Pickup &amp; Loading</h3>
+          <p>
+            Both yards feature wide commercial access off Route 202 and I-95 Exit 180. Pull right in and our crew will walk you through machine controls and help load and secure your rental.
+          </p>
+        </div>
+        <div class="loc-coverage-cta">
+          <a href="/reserve" data-nav="/reserve" class="btn-red" style="text-align:center;">Request Delivery Quote</a>
+          <a href="/contact" data-nav="/contact" class="btn-filter-dark" style="text-align:center;">Contact Our Team</a>
+        </div>
+      </section>
     </div>
   `;
 }
 
 function renderBranchLocationView(branch) {
-  const isHermon = branch === 'hermon';
-  const name = isHermon ? 'Hermon' : 'Manchester';
-  const address = isHermon ? '21 Freedom Pkwy, Hermon, ME 04401' : '22 Range Way, Manchester, ME 04351';
-  const phone = isHermon ? '(207) 605-0320' : '(207) 621-2160';
-  const tel = isHermon ? '2076050320' : '2076212160';
-  const directions = isHermon
-    ? 'Located directly in Freedom Industrial Park off US Route 2 (Coldbrook Road / I-95 Exit 180), providing rapid delivery and pickup access to Bangor, Brewer, Orono, Downeast, and Northern Maine.'
-    : 'Conveniently located at 22 Range Way just off US Route 202 / Western Ave, minutes west of Augusta and Interstate 95 (Exit 109), serving the Kennebec Valley, Lewiston/Auburn, Midcoast, and Central Maine.';
-  const mapUrl = isHermon
-    ? 'https://www.openstreetmap.org/export/embed.html?bbox=-68.905%2C44.790%2C-68.865%2C44.815&layer=mapnik&marker=44.8025%2C-68.8845'
-    : 'https://www.openstreetmap.org/export/embed.html?bbox=-69.875%2C44.310%2C-69.835%2C44.335&layer=mapnik&marker=44.3228%2C-69.8562';
+  const loc = branch === 'hermon' ? MER_LOCATIONS.hermon : MER_LOCATIONS.manchester;
+  const otherLoc = branch === 'hermon' ? MER_LOCATIONS.manchester : MER_LOCATIONS.hermon;
+  const phone = getBranchPhoneInfo(loc);
+  const status = getBranchOpenStatus();
+  const unitCount = getBranchEquipmentCount(loc.city);
 
-  document.title = `Hours & Location | Maine Equipment Rentals | ${name}, ME`;
+  document.title = `Hours & Location | Maine Equipment Rentals | ${loc.city}, ME`;
 
   return `
-    <div class="interior-page">
-      <h1 class="interior-h1">Hours of Operation &amp; Store Location - ${name}</h1>
-      <div class="locations-grid">
-        <div class="location-card">
-          <div class="location-card-header">Store Details &amp; Hours</div>
-          <div class="location-card-body">
-            <h2 style="margin-top:0;">Maine Equipment Rentals — ${name}</h2>
-            <p class="interior-p">
-              <strong>Address:</strong> ${address}<br />
-              <strong>Phone:</strong> <a href="tel:${tel}"><strong>${phone}</strong></a>
-            </p>
-            <p class="interior-p">${directions}</p>
-            <h3>Store Hours</h3>
-            <table class="detail-spec-table">
-              <tbody>
-                <tr><th>Monday</th><td>7:00 AM - 5:00 PM</td></tr>
-                <tr><th>Tuesday</th><td>7:00 AM - 5:00 PM</td></tr>
-                <tr><th>Wednesday</th><td>7:00 AM - 5:00 PM</td></tr>
-                <tr><th>Thursday</th><td>7:00 AM - 5:00 PM</td></tr>
-                <tr><th>Friday</th><td>7:00 AM - 5:00 PM</td></tr>
-                <tr><th>Saturday</th><td>7:00 AM - 11:00 AM</td></tr>
-                <tr><th>Sunday</th><td>Closed</td></tr>
-              </tbody>
-            </table>
-            <div style="margin-top: 20px; display:flex; gap:12px; flex-wrap:wrap;">
-              <a href="/inventory?location=${name}" data-nav="/inventory?location=${name}" class="btn-red">Browse ${name} Inventory</a>
-              <a href="/contact" data-nav="/contact" class="btn-filter-dark">Contact ${name} Branch</a>
+    <div class="loc-page" style="padding-top:28px;">
+      <div class="loc-breadcrumb">
+        <div>
+          <a href="/locations" data-nav="/locations">← All Locations</a>
+          <span style="margin:0 8px;color:#999;">/</span>
+          <strong>${loc.city}, ME</strong>
+        </div>
+        <a href="/locations/${otherLoc.key}" data-nav="/locations/${otherLoc.key}">
+          Switch to ${otherLoc.city} Branch →
+        </a>
+      </div>
+
+      <div class="loc-grid">
+        <div class="loc-branch-card">
+          <div class="loc-branch-head">
+            <div>
+              <h1 class="loc-branch-title" style="font-size:28px;">Maine Equipment Rentals — ${loc.city}</h1>
+              <div class="loc-branch-region">${loc.regionLabel}</div>
+            </div>
+            <span class="loc-status-badge ${status.isOpen ? 'loc-status-badge--open' : 'loc-status-badge--closed'}">
+              <span class="loc-status-dot" aria-hidden="true"></span>
+              ${escapeHtml(status.label)}
+            </span>
+          </div>
+
+          <div class="loc-branch-body">
+            <div class="loc-info-row">
+              <div>
+                <div class="loc-address-line">${loc.street}, ${loc.cityStateZip}</div>
+                <a href="tel:${phone.tel}" class="loc-phone-link">☎ ${escapeHtml(phone.display)}</a>
+              </div>
+              <button type="button" class="loc-copy-btn" data-copy-address="${escapeHtml(loc.fullAddress)}">
+                Copy Address
+              </button>
+            </div>
+
+            <p class="loc-access-note">${loc.directionsLong}</p>
+
+            <div>
+              <h2 style="font-family:'Oswald',var(--font-heading);font-size:20px;margin:0 0 10px;color:#111;">Store Hours (Eastern Time)</h2>
+              <table class="detail-spec-table">
+                <tbody>
+                  ${MER_STORE_HOURS.map((row) => `
+                    <tr class="${status.today === row.day ? 'loc-today-row' : ''}">
+                      <th>${row.day}${status.today === row.day ? ' (Today)' : ''}</th>
+                      <td>${row.hours}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+
+            <div>
+              <div class="loc-areas-label">Areas Served From ${loc.city}</div>
+              <div class="loc-areas-list">
+                ${loc.serviceAreas.map((area) => `<span class="loc-area-chip">${escapeHtml(area)}</span>`).join('')}
+              </div>
+            </div>
+
+            <div class="loc-actions">
+              <a href="${loc.googleDirectionsUrl}" target="_blank" rel="noopener noreferrer" class="btn-red">
+                Get Google Directions
+              </a>
+              <a href="${loc.appleMapsUrl}" target="_blank" rel="noopener noreferrer" class="loc-btn-outline">
+                Apple Maps
+              </a>
+              <a href="/inventory" data-nav="/inventory" class="btn-filter-dark">
+                Browse Rental Inventory
+              </a>
+              <a href="/reserve" data-nav="/reserve" class="loc-btn-outline">
+                Reserve / Delivery Quote
+              </a>
             </div>
           </div>
         </div>
 
-        <div class="location-card">
-          <div class="location-card-header">Store Map — ${name}, ME</div>
-          <iframe
-            title="Map of ${name} Branch"
-            width="100%"
-            height="460"
-            style="border:0; display:block;"
-            loading="lazy"
-            src="${mapUrl}"
-          ></iframe>
+        <div class="loc-branch-card">
+          <div class="loc-branch-head">
+            <div>
+              <h2 class="loc-branch-title">Yard Map &amp; Satellite View</h2>
+              <div class="loc-branch-region">${loc.fullAddress}</div>
+            </div>
+            <a href="${loc.googleMapsUrl}" target="_blank" rel="noopener noreferrer" class="loc-hero-btn" style="padding:7px 12px;font-size:12.5px;">
+              Open Full Map ↗
+            </a>
+          </div>
+
+          <div class="loc-map-toolbar">
+            <div class="loc-map-toggle" role="group" aria-label="${loc.city} map view mode">
+              <button type="button" class="loc-map-toggle-btn active" data-map-target="loc-map-branch-${loc.key}" data-map-src="${loc.mapEmbed}">Map</button>
+              <button type="button" class="loc-map-toggle-btn" data-map-target="loc-map-branch-${loc.key}" data-map-src="${loc.satelliteEmbed}">Satellite</button>
+            </div>
+            <div class="loc-map-meta">
+              <span>GPS: ${loc.coordsDisplay}</span>
+            </div>
+          </div>
+
+          <div class="loc-map-frame-wrap loc-map-frame-wrap--tall" style="flex:1;">
+            <iframe
+              id="loc-map-branch-${loc.key}"
+              class="loc-map-frame"
+              title="Map of Maine Equipment Rentals ${loc.city} Branch"
+              loading="lazy"
+              referrerpolicy="no-referrer-when-downgrade"
+              allowfullscreen
+              src="${loc.mapEmbed}"
+            ></iframe>
+          </div>
         </div>
       </div>
     </div>
   `;
+}
+
+function bindLocationsEvents() {
+  document.querySelectorAll('[data-map-target]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const targetId = btn.getAttribute('data-map-target');
+      const nextSrc = btn.getAttribute('data-map-src');
+      const iframe = document.getElementById(targetId);
+      if (iframe && nextSrc && iframe.getAttribute('src') !== nextSrc) {
+        iframe.setAttribute('src', nextSrc);
+      }
+      const group = btn.parentElement;
+      if (group) {
+        group.querySelectorAll('.loc-map-toggle-btn').forEach((b) => b.classList.remove('active'));
+      }
+      btn.classList.add('active');
+    });
+  });
+
+  document.querySelectorAll('[data-copy-address]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const addr = btn.getAttribute('data-copy-address') || '';
+      const orig = btn.textContent;
+      try {
+        await navigator.clipboard.writeText(addr);
+        btn.textContent = '✓ Copied';
+      } catch {
+        btn.textContent = addr;
+      }
+      setTimeout(() => {
+        btn.textContent = orig;
+      }, 2000);
+    });
+  });
 }
 
 // 9. CAREERS VIEW (Matches step_59_media_0.png)
@@ -1506,6 +1987,12 @@ function openLeadModal(leadType, unitId) {
   if (!dialog || !bodyEl) return;
 
   const unit = state.equipment.find((u) => String(u.id) === String(unitId));
+  trackAnalyticsEvent('lead_open', {
+    category: unit ? unit.category : '',
+    equipment_id: unit ? unit.id : null,
+    equipment_title: unit ? unit.title : '',
+    label: leadType || 'availability'
+  });
   const titles = {
     quote: 'Get A Quote',
     availability: 'Check Availability',
@@ -1604,6 +2091,18 @@ function bindStandardForm(formId, defaultLeadType, onSuccess) {
   const form = document.getElementById(formId);
   if (!form) return;
 
+  // Add invisible honeypot input to trap automated spam bots
+  if (!form.querySelector('input[name="company_website"]')) {
+    const hp = document.createElement('input');
+    hp.type = 'text';
+    hp.name = 'company_website';
+    hp.tabIndex = -1;
+    hp.autocomplete = 'off';
+    hp.setAttribute('aria-hidden', 'true');
+    hp.style.cssText = 'position:absolute;left:-9999px;width:1px;height:1px;opacity:0;pointer-events:none;';
+    form.appendChild(hp);
+  }
+
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const statusEl = form.querySelector('.form-status-msg');
@@ -1622,17 +2121,32 @@ function bindStandardForm(formId, defaultLeadType, onSuccess) {
       payload.career_interests = interests.join(', ');
     }
 
-    // Handle optional resume file upload
+    // Handle optional resume file upload with strict size & type checks
     const fileInput = form.querySelector('#career-resume-file');
     if (fileInput && fileInput.files && fileInput.files[0]) {
       const file = fileInput.files[0];
-      payload.resume_filename = file.name;
-      payload.resume_data = await new Promise((resolve) => {
+      if (file.size > 1.5 * 1024 * 1024) {
+        if (statusEl) {
+          statusEl.innerHTML = '<div style="background:#fee2e2;color:#991b1b;padding:12px;border-radius:4px;font-weight:700;">Resume file is too large (max 1.5 MB).</div>';
+        }
+        if (submitBtn) submitBtn.disabled = false;
+        return;
+      }
+      const dataUrl = await new Promise((resolve) => {
         const reader = new FileReader();
         reader.onload = () => resolve(reader.result);
         reader.onerror = () => resolve('');
         reader.readAsDataURL(file);
       });
+      if (!isSafeResumeData(dataUrl)) {
+        if (statusEl) {
+          statusEl.innerHTML = '<div style="background:#fee2e2;color:#991b1b;padding:12px;border-radius:4px;font-weight:700;">Unsupported file format. Please attach a PDF, DOC, DOCX, or TXT file.</div>';
+        }
+        if (submitBtn) submitBtn.disabled = false;
+        return;
+      }
+      payload.resume_filename = file.name;
+      payload.resume_data = dataUrl;
     }
 
     try {
@@ -1643,9 +2157,14 @@ function bindStandardForm(formId, defaultLeadType, onSuccess) {
       });
       const data = await res.json();
       if (res.ok && data.ok) {
+        trackAnalyticsEvent('lead_submit', {
+          equipment_id: payload.equipment_id ? Number(payload.equipment_id) : null,
+          equipment_title: payload.equipment_title || '',
+          label: `${payload.lead_type || defaultLeadType} (${payload.location_preference || 'Manchester'})`
+        });
         if (statusEl) {
           statusEl.innerHTML = `<div style="background:#dcfce7;color:#166534;padding:12px;border-radius:4px;font-weight:700;">
-            ✓ Thank you! Your request (#${data.id}) has been received by our ${escapeHtml(payload.location_preference || 'Manchester')} team.
+            ✓ Thank you! Your request${data.id ? ` (#${escapeHtml(data.id)})` : ''} has been received by our ${escapeHtml(payload.location_preference || 'Manchester')} team.
           </div>`;
         }
         form.reset();
@@ -1668,193 +2187,1546 @@ function bindStandardForm(formId, defaultLeadType, onSuccess) {
 // =========================================================
 // ADMIN PORTAL (/admin)
 // =========================================================
-async function renderAdminView(root) {
-  if (!state.adminToken) {
+function waitForGoogleGsi(timeoutMs = 6000) {
+  return new Promise((resolve) => {
+    if (window.google && window.google.accounts && window.google.accounts.id) {
+      resolve(window.google.accounts.id);
+      return;
+    }
+    const start = Date.now();
+    const timer = setInterval(() => {
+      if (window.google && window.google.accounts && window.google.accounts.id) {
+        clearInterval(timer);
+        resolve(window.google.accounts.id);
+      } else if (Date.now() - start >= timeoutMs) {
+        clearInterval(timer);
+        resolve(null);
+      }
+    }, 100);
+  });
+}
+
+let adminToastTimer = null;
+function showAdminToast(message, isError = false) {
+  let toast = document.getElementById('admin-toast-el');
+  if (!toast) {
+    toast = document.createElement('div');
+    toast.id = 'admin-toast-el';
+    toast.className = 'admin-toast';
+    toast.setAttribute('role', 'status');
+    toast.setAttribute('aria-live', 'polite');
+    document.body.appendChild(toast);
+  }
+  toast.textContent = message;
+  toast.classList.toggle('admin-toast--error', Boolean(isError));
+  toast.classList.add('show');
+  if (adminToastTimer) clearTimeout(adminToastTimer);
+  adminToastTimer = setTimeout(() => {
+    toast.classList.remove('show');
+  }, 3000);
+}
+
+function normalizeUnitStatus(st) {
+  if (!st) return 'Available';
+  if (st === 'Out on Rent') return 'On Rent';
+  return st;
+}
+
+function statusClassSuffix(st) {
+  return normalizeUnitStatus(st).replace(/\s+/g, '');
+}
+
+function getFilteredAdminEquipment() {
+  const q = (state.adminSearch || '').trim().toLowerCase();
+  const cat = (state.adminCategory || '').trim().toLowerCase();
+  const branch = (state.adminBranch || '').trim().toLowerCase();
+  const status = (state.adminStatus || '').trim().toLowerCase();
+
+  let list = state.equipment.filter((u) => {
+    if (q) {
+      const hay = [u.title, u.make, u.model, u.category, u.stock_number, u.location, u.summary_specs]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    if (cat && (u.category || '').trim().toLowerCase() !== cat) return false;
+    if (branch && !(u.location || '').toLowerCase().includes(branch)) return false;
+    if (status && normalizeUnitStatus(u.status).toLowerCase() !== status) return false;
+    return true;
+  });
+
+  if (state.adminSort === 'title-asc') {
+    list = [...list].sort((a, b) => (a.title || '').localeCompare(b.title || ''));
+  } else if (state.adminSort === 'price-asc') {
+    list = [...list].sort((a, b) => (a.daily_rate ?? 999999) - (b.daily_rate ?? 999999));
+  } else if (state.adminSort === 'price-desc') {
+    list = [...list].sort((a, b) => (b.daily_rate ?? 0) - (a.daily_rate ?? 0));
+  } else if (state.adminSort === 'stock') {
+    list = [...list].sort((a, b) => String(a.stock_number || '').localeCompare(String(b.stock_number || '')));
+  } else if (state.adminSort === 'category') {
+    list = [...list].sort((a, b) => (a.category || '').localeCompare(b.category || '') || (a.title || '').localeCompare(b.title || ''));
+  }
+
+  return list;
+}
+
+function getFilteredAdminLeads() {
+  const q = (state.adminLeadSearch || '').trim().toLowerCase();
+  const status = (state.adminLeadStatus || '').trim().toLowerCase();
+  const type = (state.adminLeadType || '').trim().toLowerCase();
+  const branch = (state.adminLeadBranch || '').trim().toLowerCase();
+
+  return state.adminLeads.filter((l) => {
+    if (q) {
+      const hay = [
+        l.first_name, l.last_name, l.email, l.phone,
+        l.equipment_title, l.comments, l.location_preference, l.lead_type
+      ].filter(Boolean).join(' ').toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    if (status && (l.status || '').toLowerCase() !== status) return false;
+    if (type && (l.lead_type || '').toLowerCase() !== type) return false;
+    if (branch && !(l.location_preference || '').toLowerCase().includes(branch)) return false;
+    return true;
+  });
+}
+
+function exportEquipmentCsv(items) {
+  const headers = [
+    'id', 'stock_number', 'title', 'make', 'model', 'year', 'category',
+    'location', 'status', 'daily_rate', 'weekend_rate', 'weekly_rate',
+    'monthly_rate', 'fuel_type', 'horsepower', 'weight', 'summary_specs'
+  ];
+  const csvRows = [headers.join(',')];
+  for (const u of items) {
+    csvRows.push(headers.map((h) => `"${String(u[h] ?? '').replace(/"/g, '""')}"`).join(','));
+  }
+  const blob = new Blob([csvRows.join('\n')], { type: 'text/csv;charset=utf-8' });
+  const blobUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = blobUrl;
+  a.download = 'maine-equipment-rentals-inventory.csv';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+}
+
+function exportLeadsCsv(leads) {
+  const headers = [
+    'id', 'created_at', 'lead_type', 'status', 'first_name', 'last_name',
+    'email', 'phone', 'location_preference', 'equipment_title',
+    'start_date', 'end_date', 'delivery_option', 'comments'
+  ];
+  const csvRows = [headers.join(',')];
+  for (const l of leads) {
+    csvRows.push(headers.map((h) => `"${String(l[h] ?? '').replace(/"/g, '""')}"`).join(','));
+  }
+  const blob = new Blob([csvRows.join('\n')], { type: 'text/csv;charset=utf-8' });
+  const blobUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = blobUrl;
+  a.download = 'maine-equipment-rentals-leads.csv';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+}
+
+async function refreshAdminLeads() {
+  try {
+    const res = await adminFetch('/api/admin/leads');
+    if (res.ok) {
+      const d = await res.json();
+      state.adminLeads = d.leads || [];
+      state.adminLeadsLoaded = true;
+    }
+  } catch {
+    // ignore transient error
+  }
+}
+
+async function refreshAdminAnalytics(range = state.adminAnalyticsRange || '30d') {
+  try {
+    const res = await adminFetch(`/api/admin/analytics?range=${encodeURIComponent(range)}`);
+    if (res.ok) {
+      const d = await res.json();
+      state.adminAnalytics = d.analytics || null;
+      state.adminAnalyticsLoaded = true;
+    }
+  } catch {
+    // ignore transient error
+  }
+}
+
+async function refreshAdminCrm() {
+  try {
+    const res = await adminFetch('/api/admin/crm/overview');
+    if (res.ok) {
+      const d = await res.json();
+      state.adminCrm = d || null;
+      state.adminCrmLoaded = true;
+    }
+  } catch {
+    // ignore transient error
+  }
+}
+
+let crmHourlyTimerId = null;
+
+function stopCrmHourlyTimer() {
+  if (crmHourlyTimerId) {
+    clearInterval(crmHourlyTimerId);
+    crmHourlyTimerId = null;
+  }
+}
+
+async function triggerCrmEzrSync(root, triggerType = 'manual', customOpts = null) {
+  if (state.adminCrmSyncing || !window.MERAdminCRM) return;
+  if (!state.adminCrm || !state.adminCrm.ezrConfig || !state.adminCrm.ezrConfig.configured) {
+    if (triggerType === 'manual') {
+      showAdminToast('Add EZRENTOUT_SUBDOMAIN and EZRENTOUT_API_TOKEN in Cloudflare Pages Settings first.', true);
+    }
+    return;
+  }
+
+  const rerenderActiveSyncTab = () => {
+    const tabEl = document.getElementById('admin-tab-content');
+    if (!tabEl) return;
+    if (state.adminTab === 'crm') {
+      tabEl.innerHTML = renderAdminCrmTab();
+      bindAdminCrmEvents(root);
+    } else if (state.adminTab === 'analytics') {
+      tabEl.innerHTML = renderAdminAnalyticsTab();
+      bindAdminAnalyticsEvents(root);
+    }
+  };
+
+  let syncOpts = customOpts ? { ...customOpts } : {};
+  if (!customOpts && window.MERAdminCRM.computeSyncPresetDates) {
+    // Auto-hourly refresh pulls last 14 days of orders + live fleet status quickly; manual default pulls 30d
+    const preset = triggerType === 'auto_hourly' ? '7d' : '30d';
+    const d = window.MERAdminCRM.computeSyncPresetDates(preset);
+    syncOpts = {
+      dateFrom: d.dateFrom,
+      dateTo: d.dateTo,
+      includeOrders: true,
+      includeAssets: true,
+      includeAccounts: triggerType !== 'auto_hourly',
+      includeRefs: triggerType !== 'auto_hourly',
+      applyFleetStatus: state.adminCrmApplyFleet !== false
+    };
+  }
+
+  state.adminCrmSyncCancelRequested = false;
+  state.adminCrmSyncing = true;
+  state.adminCrmSyncProgress = {
+    label: syncOpts.dateFrom
+      ? `Connecting read-only to EZRentOut (${syncOpts.dateFrom} → ${syncOpts.dateTo || 'Latest'})…`
+      : 'Connecting read-only to EZRentOut…',
+    pct: 4
+  };
+  rerenderActiveSyncTab();
+
+  try {
+    const result = await window.MERAdminCRM.runChunkedEzrSync(
+      { adminFetch, state },
+      {
+        ...syncOpts,
+        triggerType,
+        shouldStop: () => Boolean(state.adminCrmSyncCancelRequested),
+        onProgress: (prog) => {
+          state.adminCrmSyncProgress = prog;
+          rerenderActiveSyncTab();
+        }
+      }
+    );
+
+    state.adminCrmSyncProgress = null;
+    state.adminCrmSyncing = false;
+    state.adminCrmSyncCancelRequested = false;
+
+    if (result && result.ok) {
+      await Promise.all([refreshAdminCrm(), refreshAdminAnalytics(), loadInitialData()]);
+      if (state.adminUser) renderAdminShell(root);
+      const totalPulled =
+        (result.counts.businesses || 0) +
+        (result.counts.customers || 0) +
+        (result.counts.contacts || 0);
+      const rangeSuffix = result.dateFrom ? ` (${result.dateFrom} → ${result.dateTo || 'Latest'})` : '';
+      showAdminToast(
+        `EZRentOut sync complete${rangeSuffix}: ${result.counts.orders || 0} orders${result.counts.assets ? `, ${result.counts.assets} assets` : ''}${totalPulled ? `, ${totalPulled} accounts` : ''}.`
+      );
+    } else {
+      if (state.adminTab === 'crm' || state.adminTab === 'analytics') renderAdminShell(root);
+      if (triggerType === 'manual') {
+        showAdminToast((result && result.error) || 'EZRentOut sync failed.', true);
+      }
+    }
+  } catch {
+    state.adminCrmSyncProgress = null;
+    state.adminCrmSyncing = false;
+    state.adminCrmSyncCancelRequested = false;
+    if (state.adminTab === 'crm' || state.adminTab === 'analytics') renderAdminShell(root);
+    if (triggerType === 'manual') {
+      showAdminToast('Network error during EZRentOut sync.', true);
+    }
+  }
+}
+
+function ensureCrmHourlyTimer(root) {
+  if (!state.adminUser) {
+    stopCrmHourlyTimer();
+    return;
+  }
+  // Immediate stale check (auto-refreshes if configured and last sync >= 1 hour old)
+  if (state.adminCrm && state.adminCrm.ezrConfig && state.adminCrm.ezrConfig.configured && state.adminCrm.syncStale) {
+    triggerCrmEzrSync(root, 'auto_hourly');
+  }
+  if (crmHourlyTimerId) return;
+  crmHourlyTimerId = setInterval(async () => {
+    if (!state.adminUser || document.hidden || state.adminCrmSyncing) return;
+    const cfg = state.adminCrm && state.adminCrm.ezrConfig;
+    if (!cfg || !cfg.configured) return;
+    const lastMs = state.adminCrm.lastSyncAt ? Date.parse(state.adminCrm.lastSyncAt) : 0;
+    if (!lastMs || Date.now() - lastMs >= 60 * 60 * 1000) {
+      const appRoot = document.getElementById('app-root');
+      if (appRoot && window.location.pathname.toLowerCase() === '/admin') {
+        await triggerCrmEzrSync(appRoot, 'auto_hourly');
+      }
+    }
+  }, 5 * 60 * 1000); // check every 5 min, triggers sync once >= 60 min elapsed
+}
+
+async function renderAdminView(root, { forceVerify = false, refreshLeads = false } = {}) {
+  // Verify HttpOnly session once per admin session (or when forced)
+  if (!state.adminSessionChecked || forceVerify) {
+    try {
+      const meRes = await adminFetch('/api/admin/me');
+      if (meRes.ok) {
+        const meData = await meRes.json();
+        state.adminUser = meData.user || null;
+        state.adminAllowedEmails = meData.allowedEmails || [];
+      } else {
+        state.adminUser = null;
+        state.adminAllowedEmails = [];
+      }
+    } catch {
+      state.adminUser = null;
+    }
+    state.adminSessionChecked = true;
+  }
+
+  if (!state.adminUser) {
+    stopCrmHourlyTimer();
     root.innerHTML = `
-      <div class="interior-page" style="max-width:460px;">
+      <div class="interior-page" style="max-width:480px;">
         <div class="location-card">
           <div class="location-card-header" style="background:#0c0d0d;">MER Admin Portal Login</div>
-          <div class="location-card-body">
-            <p style="margin-top:0;color:#555;font-size:14.5px;">
-              Sign in to manage equipment inventory, Daily/Weekly/Monthly rental rates, Price Sheet PDFs, and customer quote requests.
+          <div class="location-card-body" style="text-align:center;">
+            <p style="margin-top:0;color:#555;font-size:14.5px;line-height:1.5;">
+              Sign in with your authorized company Google account
             </p>
-            <form id="admin-login-form">
-              <div class="ds-form-group">
-                <label style="font-weight:700;font-size:13px;display:block;margin-bottom:4px;">Admin Password</label>
-                <input type="password" id="admin-pw-input" class="ds-input" placeholder="Enter Admin Password" value="MER2026!" required />
-              </div>
-              <button type="submit" class="btn-red" style="width:100%;">Sign In to Admin Panel</button>
-              <div id="admin-login-err" style="margin-top:10px;color:#b10000;font-weight:700;text-align:center;"></div>
-            </form>
+            <div id="google-signin-btn-wrap" style="display:flex;justify-content:center;align-items:center;min-height:48px;margin:20px 0 12px;">
+              <span style="color:#666;font-size:13.5px;">Loading Google Sign-In...</span>
+            </div>
+            <div id="admin-login-err" style="margin-top:10px;color:#b10000;font-weight:700;font-size:13.5px;text-align:center;"></div>
           </div>
         </div>
       </div>
     `;
-    const form = document.getElementById('admin-login-form');
-    form.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const pw = document.getElementById('admin-pw-input').value;
-      const res = await fetch('/api/admin/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: pw })
-      });
-      const data = await res.json();
-      if (res.ok && data.ok) {
-        state.adminToken = data.token;
-        sessionStorage.setItem('mer_admin_token', data.token);
-        renderAdminView(root);
-      } else {
-        document.getElementById('admin-login-err').textContent = data.error || 'Invalid password';
+
+    const wrap = document.getElementById('google-signin-btn-wrap');
+    const errEl = document.getElementById('admin-login-err');
+
+    try {
+      const cfgRes = await fetch('/api/admin/auth-config');
+      const cfg = cfgRes.ok ? await cfgRes.json() : {};
+      const clientId = (cfg.googleClientId || '').trim();
+
+      if (!clientId) {
+        wrap.innerHTML = '';
+        errEl.textContent = 'Google Sign-In is not configured yet. Set GOOGLE_CLIENT_ID in Cloudflare Pages settings.';
+        return;
       }
-    });
+
+      const gsi = await waitForGoogleGsi();
+      if (!gsi) {
+        wrap.innerHTML = '';
+        errEl.textContent = 'Could not load Google Sign-In script. Please disable any script blocker and reload.';
+        return;
+      }
+
+      wrap.innerHTML = '';
+      gsi.initialize({
+        client_id: clientId,
+        callback: async (response) => {
+          errEl.textContent = '';
+          if (!response || !response.credential) {
+            errEl.textContent = 'Google sign-in was cancelled or returned no credential.';
+            return;
+          }
+          try {
+            const res = await adminFetch('/api/admin/google-login', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ credential: response.credential })
+            });
+            const data = await res.json();
+            if (res.ok && data.ok && data.user) {
+              state.adminUser = data.user;
+              state.adminAllowedEmails = data.allowedEmails || [];
+              state.adminSessionChecked = true;
+              state.adminTab = 'crm';
+              state.adminLeadsLoaded = false;
+              state.adminAnalyticsLoaded = false;
+              state.adminCrmLoaded = false;
+              renderAdminView(root, { refreshLeads: true });
+            } else {
+              errEl.textContent = data.error || 'Google sign-in failed.';
+            }
+          } catch {
+            errEl.textContent = 'Network error while verifying Google sign-in. Please try again.';
+          }
+        }
+      });
+
+      gsi.renderButton(wrap, {
+        theme: 'outline',
+        size: 'large',
+        text: 'signin_with',
+        shape: 'rectangular',
+        width: 320
+      });
+    } catch {
+      wrap.innerHTML = '';
+      errEl.textContent = 'Unable to initialize Google Sign-In. Please refresh the page.';
+    }
     return;
   }
 
-  // Fetch leads if in leads tab
-  if (state.adminTab === 'leads') {
-    const res = await fetch('/api/admin/leads', {
-      headers: { Authorization: `Bearer ${state.adminToken}` }
-    });
-    if (res.ok) {
-      const d = await res.json();
-      state.adminLeads = d.leads || [];
+  // Load leads, CRM, and analytics once on initial entry so KPIs, CRM & Analytics are ready immediately
+  const loaders = [];
+  if (!state.adminLeadsLoaded || refreshLeads) loaders.push(refreshAdminLeads());
+  if (!state.adminAnalyticsLoaded || refreshLeads) loaders.push(refreshAdminAnalytics());
+  if (!state.adminCrmLoaded || refreshLeads) loaders.push(refreshAdminCrm());
+  if (loaders.length) await Promise.all(loaders);
+
+  renderAdminShell(root);
+  ensureCrmHourlyTimer(root);
+}
+
+function renderAdminCrmTab() {
+  if (!window.MERAdminCRM) {
+    return `<div class="admin-panel" style="padding:28px;text-align:center;color:#64748b;">CRM module is loading…</div>`;
+  }
+  return window.MERAdminCRM.renderCrmTab({
+    state,
+    leads: state.adminLeads,
+    escapeHtml
+  });
+}
+
+function bindAdminCrmEvents(root) {
+  if (!window.MERAdminCRM) return;
+  const rerenderTab = () => {
+    const tabEl = document.getElementById('admin-tab-content');
+    if (tabEl) {
+      tabEl.innerHTML = renderAdminCrmTab();
+      bindAdminCrmEvents(root);
+    } else {
+      renderAdminShell(root);
+    }
+  };
+  const reloadCrm = async () => {
+    await Promise.all([refreshAdminCrm(), refreshAdminAnalytics()]);
+    renderAdminShell(root);
+  };
+
+  window.MERAdminCRM.bindCrmEvents(root, {
+    state,
+    leads: state.adminLeads,
+    adminFetch,
+    escapeHtml,
+    rerender: rerenderTab,
+    reloadCrm,
+    triggerSync: (type, opts) => triggerCrmEzrSync(root, type, opts),
+    showToast: showAdminToast
+  });
+}
+
+function renderAdminAnalyticsTab() {
+  if (!window.MERAnalytics) {
+    return `<div class="admin-panel" style="padding:28px;text-align:center;color:#64748b;">Analytics module is loading…</div>`;
+  }
+  return window.MERAnalytics.renderAnalyticsTab({
+    state,
+    equipment: state.equipment,
+    leads: state.adminLeads,
+    categories: HOMEPAGE_CATEGORIES,
+    analyticsData: state.adminAnalytics,
+    fmtMoney,
+    escapeHtml,
+    normalizeUnitStatus,
+    getCategoryTileImageInfo
+  });
+}
+
+function bindAdminAnalyticsEvents(root) {
+  if (!window.MERAnalytics) return;
+  const rerenderTab = () => {
+    const tabEl = document.getElementById('admin-tab-content');
+    if (tabEl) {
+      tabEl.innerHTML = renderAdminAnalyticsTab();
+      bindAdminAnalyticsEvents(root);
+    } else {
+      renderAdminShell(root);
+    }
+  };
+
+  window.MERAnalytics.bindAnalyticsEvents(root, {
+    state,
+    equipment: state.equipment,
+    leads: state.adminLeads,
+    analyticsData: state.adminAnalytics,
+    normalizeUnitStatus,
+    rerender: rerenderTab,
+    onRangeChange: async (nextRange) => {
+      await refreshAdminAnalytics(nextRange);
+      rerenderTab();
+    },
+    onJumpCategory: (cat) => {
+      state.adminTab = 'inventory';
+      state.adminCategory = cat;
+      state.adminSearch = '';
+      state.adminStatus = '';
+      state.adminPage = 1;
+      renderAdminShell(root);
+      showAdminToast(`Filtered inventory to ${cat}.`);
+    },
+    onJumpTab: async (tab) => {
+      state.adminTab = tab;
+      if (tab === 'crm' && !state.adminCrmLoaded) await refreshAdminCrm();
+      renderAdminShell(root);
+    },
+    openDateRangeSync: async () => {
+      state.adminTab = 'crm';
+      state.adminCrmSubTab = 'sync';
+      if (!state.adminCrmLoaded) await refreshAdminCrm();
+      renderAdminShell(root);
+    },
+    triggerSync: async () => {
+      if (!state.adminCrmLoaded) await refreshAdminCrm();
+      await triggerCrmEzrSync(root, 'manual');
+    },
+    showToast: showAdminToast
+  });
+}
+
+function renderAdminShell(root) {
+  const catalogUnits = state.equipment.length;
+  const ezrAssets = (state.adminCrm && Array.isArray(state.adminCrm.assets) ? state.adminCrm.assets : []);
+  const ezrAnalyticsSummary =
+    (state.adminCrm && state.adminCrm.analytics && state.adminCrm.analytics.summary) ||
+    (state.adminAnalytics && state.adminAnalytics.crm && state.adminAnalytics.crm.summary) ||
+    null;
+  const ezrBranchStats =
+    (state.adminCrm && state.adminCrm.analytics && state.adminCrm.analytics.branchStats) ||
+    (state.adminAnalytics && state.adminAnalytics.crm && state.adminAnalytics.crm.branchStats) ||
+    [];
+
+  const hasLiveEzrFleet = Boolean(
+    ezrAssets.length > 0 || (ezrAnalyticsSummary && ezrAnalyticsSummary.syncedAssets > 0)
+  );
+
+  let totalUnits = catalogUnits;
+  let availableCount = state.equipment.filter((u) => normalizeUnitStatus(u.status) === 'Available').length;
+  let onRentCount = state.equipment.filter((u) => normalizeUnitStatus(u.status) === 'On Rent').length;
+  let maintCount = state.equipment.filter((u) => normalizeUnitStatus(u.status) === 'Maintenance').length;
+  let manchesterCount = state.equipment.filter((u) => (u.location || '').toLowerCase().includes('manchester')).length;
+  let hermonCount = state.equipment.filter((u) => (u.location || '').toLowerCase().includes('hermon')).length;
+  let manchesterAvail = 0;
+  let hermonAvail = 0;
+
+  if (hasLiveEzrFleet) {
+    if (ezrAssets.length > 0) {
+      totalUnits = ezrAssets.length;
+      availableCount = ezrAssets.filter((a) => a.mapped_status === 'Available' && !a.in_maintenance).length;
+      onRentCount = ezrAssets.filter((a) => a.mapped_status === 'On Rent' && !a.in_maintenance).length;
+      maintCount = ezrAssets.filter((a) => a.mapped_status === 'Maintenance' || a.in_maintenance === 1).length;
+      manchesterCount = ezrAssets.filter((a) => (a.location_name || '').toLowerCase().includes('manchester')).length;
+      hermonCount = ezrAssets.filter((a) => (a.location_name || '').toLowerCase().includes('hermon')).length;
+      manchesterAvail = ezrAssets.filter((a) => (a.location_name || '').toLowerCase().includes('manchester') && a.mapped_status === 'Available' && !a.in_maintenance).length;
+      hermonAvail = ezrAssets.filter((a) => (a.location_name || '').toLowerCase().includes('hermon') && a.mapped_status === 'Available' && !a.in_maintenance).length;
+    } else if (ezrAnalyticsSummary) {
+      totalUnits = ezrAnalyticsSummary.syncedAssets || catalogUnits;
+      availableCount = ezrAnalyticsSummary.assetsAvailable || 0;
+      onRentCount = ezrAnalyticsSummary.assetsOnRent || 0;
+      maintCount = ezrAnalyticsSummary.assetsMaintenance || 0;
+      const mBr = ezrBranchStats.find((b) => b.branch === 'Manchester');
+      const hBr = ezrBranchStats.find((b) => b.branch === 'Hermon');
+      manchesterCount = mBr ? mBr.totalUnits : 0;
+      hermonCount = hBr ? hBr.totalUnits : 0;
+      manchesterAvail = mBr ? mBr.available : 0;
+      hermonAvail = hBr ? hBr.available : 0;
     }
   }
 
   const newLeadsCount = state.adminLeads.filter((l) => l.status === 'New').length;
+  const totalLeadsCount = state.adminLeads.length;
+  const crmAccountsCount = (state.adminCrm && state.adminCrm.orderCoverage && state.adminCrm.orderCoverage.totalAccounts) || (state.adminCrm && state.adminCrm.accounts ? state.adminCrm.accounts.length : 0);
+  const crmOpenTasksCount = (state.adminCrm && state.adminCrm.tasks ? state.adminCrm.tasks.filter((t) => t.status !== 'Completed').length : 0);
+
+  const userEmail = state.adminUser ? state.adminUser.email : '';
+  const userName = state.adminUser ? state.adminUser.name : '';
+  const userPicture = state.adminUser ? sanitizeUrl(state.adminUser.picture, '') : '';
 
   root.innerHTML = `
-    <div class="admin-bar">
-      <div style="display:flex;align-items:center;gap:14px;">
-        <strong style="font-family:'Oswald',sans-serif;font-size:20px;letter-spacing:0.8px;">🛠️ MAINE EQUIPMENT RENTALS — ADMIN PORTAL</strong>
-        <span style="background:rgba(255,255,255,0.15);padding:3px 10px;border-radius:99px;font-size:12.5px;">
-          ${state.equipment.length} Active Units
-        </span>
+    <div class="admin-shell">
+      <div class="admin-bar">
+        <div class="admin-bar-inner">
+          <div class="admin-brand">
+            <div>
+              <h1 class="admin-brand-title">MAINE EQUIPMENT RENTALS — ADMIN PORTAL</h1>
+              <div class="admin-brand-sub">Fleet Inventory, CRM &amp; EZRentOut Sync, Analytics, Pricing &amp; Team Access</div>
+            </div>
+          </div>
+          <div class="admin-bar-right">
+            <a href="/" data-nav="/" class="admin-bar-btn">View Live Site ↗</a>
+            ${userEmail ? `
+              <span class="admin-user-pill" title="${escapeHtml(userEmail)}">
+                ${userPicture ? `<img src="${escapeHtml(userPicture)}" alt="" referrerpolicy="no-referrer" class="admin-user-avatar" />` : ''}
+                <span>${escapeHtml(userName && userName !== userEmail ? `${userName} (${userEmail})` : userEmail)}</span>
+              </span>
+            ` : ''}
+            <button type="button" class="admin-bar-btn" id="admin-logout-btn">Log Out</button>
+          </div>
+        </div>
       </div>
-      <div class="admin-tabs">
-        <button type="button" class="admin-tab ${state.adminTab === 'inventory' ? 'active' : ''}" data-admin-tab="inventory">
-          🚜 Equipment &amp; Rates (${state.equipment.length})
-        </button>
-        <button type="button" class="admin-tab ${state.adminTab === 'leads' ? 'active' : ''}" data-admin-tab="leads">
-          📥 Leads &amp; Applications ${newLeadsCount ? `(${newLeadsCount} New)` : ''}
-        </button>
-        <button type="button" class="admin-tab ${state.adminTab === 'settings' ? 'active' : ''}" data-admin-tab="settings">
-          ⚙️ Price Sheet &amp; Settings
-        </button>
-        <button type="button" class="admin-tab" id="admin-logout-btn" style="background:#334155;">
-          Log Out
-        </button>
-      </div>
-    </div>
 
-    <div class="page-container" id="admin-tab-content">
-      ${state.adminTab === 'inventory' ? renderAdminInventoryTab() : ''}
-      ${state.adminTab === 'leads' ? renderAdminLeadsTab() : ''}
-      ${state.adminTab === 'settings' ? renderAdminSettingsTab() : ''}
+      <div class="admin-container">
+        <div class="admin-kpi-grid">
+          <div class="admin-kpi-card admin-kpi-card--clickable" data-kpi-action="fleet-yards" title="Click to open Live Yard Fleet Locator (Manchester &amp; Hermon)">
+            <span class="admin-kpi-label">${hasLiveEzrFleet ? 'Live Fleet (EZRentOut)' : 'Total Fleet'}</span>
+            <span class="admin-kpi-value">${totalUnits.toLocaleString('en-US')}</span>
+            <div class="admin-kpi-meta">
+              <span>Manchester: <strong>${manchesterCount}</strong>${manchesterAvail ? ` (${manchesterAvail} avail)` : ''}</span>
+              <span>·</span>
+              <span>Hermon: <strong>${hermonCount}</strong>${hermonAvail ? ` (${hermonAvail} avail)` : ''}</span>
+            </div>
+          </div>
+
+          <div class="admin-kpi-card admin-kpi-card--clickable" data-kpi-action="fleet-on-rent" title="Click to view all units currently On Rent">
+            <span class="admin-kpi-label">${hasLiveEzrFleet ? 'Live Fleet Availability' : 'Fleet Availability'}</span>
+            <span class="admin-kpi-value">${availableCount.toLocaleString('en-US')} <span style="font-size:15px;font-weight:400;color:#166534;">Available</span></span>
+            <div class="admin-kpi-meta">
+              <span>On Rent: <strong style="color:#c8102e;">${onRentCount}</strong></span>
+              <span>·</span>
+              <span>Maintenance: <strong>${maintCount}</strong></span>
+            </div>
+          </div>
+
+          <div class="admin-kpi-card admin-kpi-card--clickable" data-kpi-action="crm">
+            <span class="admin-kpi-label">CRM &amp; EZRentOut</span>
+            <span class="admin-kpi-value">${crmAccountsCount.toLocaleString('en-US')} <span style="font-size:14px;font-weight:400;color:#64748b;">Accounts</span></span>
+            <div class="admin-kpi-meta">
+              <span>${crmOpenTasksCount} open tasks · ${newLeadsCount} new leads</span>
+            </div>
+          </div>
+
+          <div class="admin-kpi-card admin-kpi-card--clickable" data-kpi-action="analytics">
+            <span class="admin-kpi-label">Analytics &amp; Sankey</span>
+            <span class="admin-kpi-value">${(state.adminAnalytics && state.adminAnalytics.summary ? state.adminAnalytics.summary.uniqueSessions : 0).toLocaleString('en-US')} <span style="font-size:14px;font-weight:400;color:#64748b;">Sessions</span></span>
+            <div class="admin-kpi-meta">
+              <span>Fleet flow, revenue &amp; funnels</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="admin-tabs-wrap">
+          <div class="admin-tabs" role="tablist">
+            <button type="button" role="tab" class="admin-tab ${state.adminTab === 'crm' ? 'active' : ''}" data-admin-tab="crm">
+              CRM
+              <span class="admin-tab-count">${crmAccountsCount || 'EZR'}</span>
+            </button>
+            <button type="button" role="tab" class="admin-tab ${state.adminTab === 'analytics' ? 'active' : ''}" data-admin-tab="analytics">
+              Analytics
+              <span class="admin-tab-count">Sankey</span>
+            </button>
+            <button type="button" role="tab" class="admin-tab ${state.adminTab === 'inventory' ? 'active' : ''}" data-admin-tab="inventory">
+              Equipment &amp; Rates
+              <span class="admin-tab-count">${catalogUnits}</span>
+            </button>
+            <button type="button" role="tab" class="admin-tab ${state.adminTab === 'tiles' ? 'active' : ''}" data-admin-tab="tiles">
+              Homepage Photos
+              <span class="admin-tab-count">${HOMEPAGE_CATEGORIES.length}</span>
+            </button>
+            <button type="button" role="tab" class="admin-tab ${state.adminTab === 'leads' ? 'active' : ''}" data-admin-tab="leads">
+              Leads &amp; Inquiries
+              <span class="admin-tab-count ${newLeadsCount ? 'admin-tab-count--alert' : ''}">${newLeadsCount ? `${newLeadsCount} New` : totalLeadsCount}</span>
+            </button>
+            <button type="button" role="tab" class="admin-tab ${state.adminTab === 'settings' ? 'active' : ''}" data-admin-tab="settings">
+              Team &amp; Settings
+            </button>
+          </div>
+          <div class="admin-btn-group" style="padding-bottom:8px;">
+            <button type="button" class="admin-btn admin-btn--sm" id="admin-refresh-btn">↻ Refresh Data</button>
+            <button type="button" class="admin-btn admin-btn--primary admin-btn--sm" id="admin-quick-add-btn">+ Add Equipment</button>
+          </div>
+        </div>
+
+        <div id="admin-tab-content">
+          ${state.adminTab === 'inventory' ? renderAdminInventoryTab() : ''}
+          ${state.adminTab === 'crm' ? renderAdminCrmTab() : ''}
+          ${state.adminTab === 'analytics' ? renderAdminAnalyticsTab() : ''}
+          ${state.adminTab === 'tiles' ? renderAdminTilesTab() : ''}
+          ${state.adminTab === 'leads' ? renderAdminLeadsTab() : ''}
+          ${state.adminTab === 'settings' ? renderAdminSettingsTab() : ''}
+        </div>
+      </div>
     </div>
   `;
 
   document.querySelectorAll('[data-admin-tab]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      state.adminTab = btn.getAttribute('data-admin-tab');
-      renderAdminView(root);
+    btn.addEventListener('click', async () => {
+      const nextTab = btn.getAttribute('data-admin-tab');
+      state.adminTab = nextTab;
+      if (nextTab === 'analytics' && !state.adminAnalyticsLoaded) {
+        await refreshAdminAnalytics();
+      }
+      if (nextTab === 'crm' && !state.adminCrmLoaded) {
+        await refreshAdminCrm();
+      }
+      renderAdminShell(root);
     });
   });
 
+  document.querySelectorAll('[data-kpi-action]').forEach((card) => {
+    card.addEventListener('click', async () => {
+      const action = card.getAttribute('data-kpi-action');
+      if (action === 'fleet-yards') {
+        if (hasLiveEzrFleet) {
+          state.adminTab = 'crm';
+          state.adminCrmSubTab = 'orders';
+          state.adminCrmOrdersMode = 'assets';
+          state.adminCrmOrderStatus = '';
+          state.adminCrmAssetBranch = '';
+          if (!state.adminCrmLoaded) await refreshAdminCrm();
+        } else {
+          state.adminTab = 'inventory';
+          state.adminStatus = '';
+          state.adminPage = 1;
+        }
+      } else if (action === 'fleet-on-rent') {
+        if (hasLiveEzrFleet) {
+          state.adminTab = 'crm';
+          state.adminCrmSubTab = 'orders';
+          state.adminCrmOrdersMode = 'assets';
+          state.adminCrmOrderStatus = onRentCount > 0 ? 'On Rent' : 'Available';
+          state.adminCrmAssetBranch = '';
+          if (!state.adminCrmLoaded) await refreshAdminCrm();
+        } else {
+          state.adminTab = 'inventory';
+          state.adminStatus = onRentCount > 0 ? 'On Rent' : 'Available';
+          state.adminPage = 1;
+        }
+      } else if (action === 'crm') {
+        state.adminTab = 'crm';
+        if (!state.adminCrmLoaded) await refreshAdminCrm();
+      } else if (action === 'leads-new') {
+        state.adminTab = 'leads';
+        state.adminLeadStatus = newLeadsCount > 0 ? 'New' : '';
+      } else if (action === 'analytics') {
+        state.adminTab = 'analytics';
+        if (!state.adminAnalyticsLoaded) await refreshAdminAnalytics();
+      } else if (action === 'settings') {
+        state.adminTab = 'settings';
+      }
+      renderAdminShell(root);
+    });
+  });
+
+  const quickAddBtn = document.getElementById('admin-quick-add-btn');
+  if (quickAddBtn) {
+    quickAddBtn.addEventListener('click', () => openAdminEquipmentModal(null, root));
+  }
+
+  const refreshBtn = document.getElementById('admin-refresh-btn');
+  if (refreshBtn) {
+    refreshBtn.addEventListener('click', async () => {
+      refreshBtn.disabled = true;
+      refreshBtn.textContent = 'Refreshing...';
+      await Promise.all([loadInitialData(), refreshAdminLeads(), refreshAdminAnalytics(), refreshAdminCrm()]);
+      renderAdminShell(root);
+      showAdminToast('Data refreshed from database.');
+    });
+  }
+
   const logoutBtn = document.getElementById('admin-logout-btn');
   if (logoutBtn) {
-    logoutBtn.addEventListener('click', () => {
-      state.adminToken = '';
-      sessionStorage.removeItem('mer_admin_token');
+    logoutBtn.addEventListener('click', async () => {
+      stopCrmHourlyTimer();
+      try {
+        await adminFetch('/api/admin/logout', { method: 'POST' });
+      } catch {
+        // ignore network error
+      }
+      state.adminUser = null;
+      state.adminSessionChecked = true;
+      state.adminAllowedEmails = [];
+      state.adminLeads = [];
+      state.adminLeadsLoaded = false;
+      state.adminAnalytics = null;
+      state.adminAnalyticsLoaded = false;
+      state.adminCrm = null;
+      state.adminCrmLoaded = false;
+      state.adminSelectedIds = [];
+      if (window.google && window.google.accounts && window.google.accounts.id) {
+        window.google.accounts.id.disableAutoSelect();
+      }
       renderAdminView(root);
     });
   }
 
   if (state.adminTab === 'inventory') bindAdminInventoryEvents(root);
+  if (state.adminTab === 'crm') bindAdminCrmEvents(root);
+  if (state.adminTab === 'analytics') bindAdminAnalyticsEvents(root);
+  if (state.adminTab === 'tiles') bindAdminTilesEvents(root);
   if (state.adminTab === 'leads') bindAdminLeadsEvents(root);
   if (state.adminTab === 'settings') bindAdminSettingsEvents(root);
 }
 
-function renderAdminInventoryTab() {
-  const q = (state.adminSearch || '').toLowerCase();
-  const list = state.equipment.filter((u) =>
-    !q || [u.title, u.make, u.model, u.category, u.stock_number, u.location].filter(Boolean).some((v) => String(v).toLowerCase().includes(q))
-  );
+function compressImageFileToDataUrl(file, maxWidth = 960, quality = 0.84) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read selected file.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Unsupported or corrupted image file.'));
+      img.onload = () => {
+        const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, w, h);
+        let dataUrl = canvas.toDataURL('image/jpeg', quality);
+        if (dataUrl.length > 900 * 1024) {
+          dataUrl = canvas.toDataURL('image/jpeg', 0.68);
+        }
+        resolve(dataUrl);
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function renderAdminTilesTab() {
+  const q = (state.adminTileSearch || '').trim().toLowerCase();
+  const filterMode = state.adminTileFilter || '';
+  const customCount = HOMEPAGE_CATEGORIES.filter((c) => getCategoryTileImageInfo(c).isCustom).length;
+
+  const list = HOMEPAGE_CATEGORIES.filter((cat) => {
+    const info = getCategoryTileImageInfo(cat);
+    if (q && !cat.label.toLowerCase().includes(q) && !String(cat.id).includes(q)) return false;
+    if (filterMode === 'custom' && !info.isCustom) return false;
+    if (filterMode === 'default' && info.isCustom) return false;
+    return true;
+  });
 
   return `
-    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:14px;margin-bottom:18px;">
-      <div style="display:flex;gap:10px;align-items:center;flex:1;max-width:480px;">
-        <input type="search" id="admin-eq-search" class="ds-input" style="padding:9px 14px;" placeholder="Search equipment by model, category, or stock #..." value="${escapeHtml(state.adminSearch)}" />
+    <div class="admin-panel">
+      <div class="admin-toolbar">
+        <div class="admin-toolbar-row">
+          <div class="admin-filter-group">
+            <input
+              type="search"
+              id="admin-tile-search"
+              class="admin-search-input"
+              placeholder="Search homepage unit type buttons..."
+              value="${escapeHtml(state.adminTileSearch)}"
+            />
+            <select id="admin-tile-filter" class="admin-select" aria-label="Filter homepage tiles">
+              <option value="">All Buttons (${HOMEPAGE_CATEGORIES.length})</option>
+              <option value="custom" ${filterMode === 'custom' ? 'selected' : ''}>Custom Uploaded (${customCount})</option>
+              <option value="default" ${filterMode === 'default' ? 'selected' : ''}>Default Photo (${HOMEPAGE_CATEGORIES.length - customCount})</option>
+            </select>
+          </div>
+          <div style="font-size:13px;color:#475569;">
+            Upload any photo from your computer/phone or pick from your fleet — updates live on the homepage immediately.
+          </div>
+        </div>
       </div>
-      <div style="display:flex;gap:10px;flex-wrap:wrap;">
-        <button type="button" class="btn-red" id="admin-add-eq-btn" style="padding:10px 20px;font-size:14px;">+ Add New Equipment</button>
-        <button type="button" class="btn-filter-dark" id="admin-export-csv-btn">📥 Export Inventory CSV</button>
+
+      <input type="file" id="admin-tile-file-input" accept="image/jpeg,image/png,image/webp" style="display:none;" />
+
+      <div class="admin-tiles-grid">
+        ${list.length === 0 ? `
+          <div style="grid-column:1/-1;text-align:center;padding:36px;color:#64748b;">
+            No homepage category buttons match "${escapeHtml(state.adminTileSearch)}".
+          </div>
+        ` : list.map((cat) => {
+          const info = getCategoryTileImageInfo(cat);
+          return `
+            <div class="admin-tile-card" data-tile-card-id="${cat.id}">
+              <div class="admin-tile-preview" style="background-image: url('${escapeHtml(info.primaryUrl)}'), url('${escapeHtml(info.fallbackUrl)}');">
+                <span class="admin-tile-badge ${info.isCustom ? 'admin-tile-badge--custom' : 'admin-tile-badge--default'}">
+                  ${info.isCustom ? 'Custom' : 'Default'}
+                </span>
+                <span class="admin-tile-num">#${cat.id}</span>
+                <div class="admin-tile-caption">
+                  <small>Browse</small>
+                  <strong>${escapeHtml(cat.label)}</strong>
+                </div>
+              </div>
+              <div class="admin-tile-actions">
+                <button type="button" class="admin-btn admin-btn--primary admin-btn--sm" data-tile-upload="${cat.id}">
+                  Upload Photo
+                </button>
+                <button type="button" class="admin-btn admin-btn--dark admin-btn--sm" data-tile-pick="${cat.id}">
+                  Fleet / URL
+                </button>
+                ${info.isCustom ? `
+                  <button type="button" class="admin-btn admin-btn--danger admin-btn--sm" data-tile-reset="${cat.id}" title="Reset to default photo" style="flex:0 0 auto;">
+                    ↺
+                  </button>
+                ` : ''}
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    </div>
+  `;
+}
+
+function bindAdminTilesEvents(root) {
+  const rerenderTiles = (focusId = null) => {
+    const tabEl = document.getElementById('admin-tab-content');
+    if (tabEl) {
+      tabEl.innerHTML = renderAdminTilesTab();
+      bindAdminTilesEvents(root);
+      if (focusId) {
+        const el = document.getElementById(focusId);
+        if (el) {
+          el.focus();
+          if (el.setSelectionRange) el.setSelectionRange(el.value.length, el.value.length);
+        }
+      }
+    }
+  };
+
+  const searchEl = document.getElementById('admin-tile-search');
+  if (searchEl) {
+    searchEl.addEventListener('input', (e) => {
+      state.adminTileSearch = e.target.value;
+      rerenderTiles('admin-tile-search');
+    });
+  }
+
+  const filterEl = document.getElementById('admin-tile-filter');
+  if (filterEl) {
+    filterEl.addEventListener('change', (e) => {
+      state.adminTileFilter = e.target.value;
+      rerenderTiles();
+    });
+  }
+
+  let pendingUploadCatId = null;
+  const fileInput = document.getElementById('admin-tile-file-input');
+
+  document.querySelectorAll('[data-tile-upload]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      pendingUploadCatId = Number(btn.getAttribute('data-tile-upload'));
+      if (fileInput) {
+        fileInput.value = '';
+        fileInput.click();
+      }
+    });
+  });
+
+  if (fileInput) {
+    fileInput.addEventListener('change', async () => {
+      if (!pendingUploadCatId || !fileInput.files || !fileInput.files[0]) return;
+      const catId = pendingUploadCatId;
+      const cat = HOMEPAGE_CATEGORIES.find((c) => c.id === catId);
+      const uploadBtn = document.querySelector(`[data-tile-upload="${catId}"]`);
+      if (uploadBtn) {
+        uploadBtn.disabled = true;
+        uploadBtn.textContent = 'Uploading...';
+      }
+      try {
+        const dataUrl = await compressImageFileToDataUrl(fileInput.files[0], 960, 0.84);
+        const res = await adminFetch(`/api/admin/category-images/${catId}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ image_data: dataUrl })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.ok) {
+          state.categoryImages[String(catId)] = {
+            url: data.url,
+            source: data.source || 'upload',
+            updated_at: data.updated_at
+          };
+          rerenderTiles();
+          showAdminToast(`Updated "${cat ? cat.label : `#${catId}`}" homepage photo!`);
+        } else {
+          showAdminToast(data.error || 'Failed to upload photo.', true);
+          rerenderTiles();
+        }
+      } catch (err) {
+        showAdminToast(err.message || 'Could not process image.', true);
+        rerenderTiles();
+      }
+    });
+  }
+
+  document.querySelectorAll('[data-tile-pick]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const catId = Number(btn.getAttribute('data-tile-pick'));
+      const cat = HOMEPAGE_CATEGORIES.find((c) => c.id === catId);
+      if (cat) openAdminTileModal(cat, root, rerenderTiles);
+    });
+  });
+
+  document.querySelectorAll('[data-tile-reset]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const catId = Number(btn.getAttribute('data-tile-reset'));
+      const cat = HOMEPAGE_CATEGORIES.find((c) => c.id === catId);
+      if (!confirm(`Reset "${cat ? cat.label : `#${catId}`}" back to its default photo?`)) return;
+      const res = await adminFetch(`/api/admin/category-images/${catId}`, { method: 'DELETE' });
+      if (res.ok) {
+        delete state.categoryImages[String(catId)];
+        rerenderTiles();
+        showAdminToast(`Reset "${cat ? cat.label : `#${catId}`}" to default photo.`);
+      } else {
+        showAdminToast('Failed to reset photo.', true);
+      }
+    });
+  });
+}
+
+function openAdminTileModal(cat, root, onSaved) {
+  const dialog = document.getElementById('admin-eq-modal');
+  const titleEl = document.getElementById('admin-eq-modal-title');
+  const bodyEl = document.getElementById('admin-eq-modal-body');
+  const info = getCategoryTileImageInfo(cat);
+
+  titleEl.textContent = `Homepage Button Photo: ${cat.label}`;
+
+  const matchingUnits = state.equipment.filter(
+    (u) => (u.category || '').toLowerCase() === cat.filter.toLowerCase() && u.image_url && !u.image_url.endsWith('.svg')
+  );
+  const otherUnits = state.equipment.filter(
+    (u) => (u.category || '').toLowerCase() !== cat.filter.toLowerCase() && u.image_url && !u.image_url.endsWith('.svg')
+  );
+  const seenUrls = new Set();
+  const fleetChoices = [...matchingUnits, ...otherUnits]
+    .filter((u) => {
+      const url = sanitizeUrl(u.image_url, '');
+      if (!url || seenUrls.has(url)) return false;
+      seenUrls.add(url);
+      return true;
+    })
+    .slice(0, 24);
+
+  bodyEl.innerHTML = `
+    <div class="admin-modal-preview">
+      <img id="admin-tile-modal-preview" src="${escapeHtml(info.primaryUrl)}" alt="${escapeHtml(cat.label)}" data-fallback-equipment="1" />
+      <div style="flex:1;">
+        <div style="font-weight:700;font-size:13.5px;color:#0f172a;">Button #${cat.id}: ${escapeHtml(cat.label)}</div>
+        <div style="font-size:12px;color:#64748b;margin-top:2px;">Paste an image URL below or click any fleet photo to apply it immediately.</div>
       </div>
     </div>
 
-    <div style="overflow-x:auto;border:1px solid #cbd5e1;border-radius:4px;">
-      <table class="admin-table">
-        <thead>
-          <tr>
-            <th>Stock #</th>
-            <th>Title / Make</th>
-            <th>Category</th>
-            <th>Branch</th>
-            <th>Daily ($)</th>
-            <th>Weekend ($)</th>
-            <th>Weekly ($)</th>
-            <th>Monthly ($)</th>
-            <th>Status</th>
-            <th>Actions</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${list.map((u) => `
+    <form id="admin-tile-url-form" style="margin-bottom:18px;">
+      <div class="ds-form-group" style="margin-bottom:10px;">
+        <label style="font-size:12px;font-weight:700;display:block;margin-bottom:4px;">Direct Image URL (https://... or /images/...)</label>
+        <input type="text" id="admin-tile-url-input" class="ds-input" value="${escapeHtml(info.source === 'url' ? info.primaryUrl : '')}" placeholder="https://example.com/photo.jpg" required />
+      </div>
+      <div id="admin-tile-modal-err" style="color:#b10000;font-weight:700;font-size:12.5px;margin-bottom:8px;"></div>
+      <button type="submit" id="admin-tile-url-save" class="btn-red" style="width:100%;">Save Photo URL</button>
+    </form>
+
+    ${fleetChoices.length > 0 ? `
+      <div>
+        <div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:#475569;margin-bottom:8px;">
+          Or Pick From Your Fleet (${matchingUnits.length} matching in ${escapeHtml(cat.label)})
+        </div>
+        <div class="admin-fleet-picker-grid">
+          ${fleetChoices.map((u) => {
+            const url = sanitizeUrl(u.image_url, '/images/categories/cta1.svg');
+            return `
+              <button type="button" class="admin-fleet-pick" data-pick-fleet-url="${escapeHtml(url)}" title="${escapeHtml(u.title)}">
+                <img src="${escapeHtml(url)}" alt="${escapeHtml(u.title)}" loading="lazy" data-fallback-equipment="1" />
+                <span>${escapeHtml(u.title)}</span>
+              </button>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    ` : ''}
+  `;
+
+  dialog.showModal();
+
+  const urlInput = document.getElementById('admin-tile-url-input');
+  const previewImg = document.getElementById('admin-tile-modal-preview');
+  const errEl = document.getElementById('admin-tile-modal-err');
+
+  const saveUrl = async (urlVal) => {
+    errEl.textContent = '';
+    const saveBtn = document.getElementById('admin-tile-url-save');
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Saving...';
+    }
+    try {
+      const res = await adminFetch(`/api/admin/category-images/${cat.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ image_url: urlVal })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.ok) {
+        state.categoryImages[String(cat.id)] = {
+          url: data.url,
+          source: 'url',
+          updated_at: data.updated_at
+        };
+        dialog.close();
+        if (onSaved) onSaved();
+        showAdminToast(`Updated "${cat.label}" homepage photo!`);
+      } else {
+        errEl.textContent = data.error || 'Could not save photo URL.';
+        if (saveBtn) {
+          saveBtn.disabled = false;
+          saveBtn.textContent = 'Save Photo URL';
+        }
+      }
+    } catch {
+      errEl.textContent = 'Network error while saving photo.';
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = 'Save Photo URL';
+      }
+    }
+  };
+
+  if (urlInput && previewImg) {
+    urlInput.addEventListener('input', () => {
+      previewImg.src = sanitizeUrl(urlInput.value, info.fallbackUrl);
+    });
+  }
+
+  document.getElementById('admin-tile-url-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const val = (urlInput.value || '').trim();
+    if (!val) return;
+    await saveUrl(val);
+  });
+
+  document.querySelectorAll('[data-pick-fleet-url]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const pickedUrl = btn.getAttribute('data-pick-fleet-url');
+      if (pickedUrl) await saveUrl(pickedUrl);
+    });
+  });
+}
+
+function renderAdminInventoryTab() {
+  const allCategories = [...new Set([
+    ...HOMEPAGE_CATEGORIES.map((c) => c.label),
+    ...state.equipment.map((e) => e.category).filter(Boolean)
+  ])].sort();
+
+  const filtered = getFilteredAdminEquipment();
+  const totalFiltered = filtered.length;
+  const perPage = state.adminPerPage === 'all' ? Math.max(1, totalFiltered) : Number(state.adminPerPage || 25);
+  const totalPages = Math.max(1, Math.ceil(totalFiltered / perPage));
+  if (state.adminPage > totalPages) state.adminPage = totalPages;
+  const startIdx = (state.adminPage - 1) * perPage;
+  const pageItems = filtered.slice(startIdx, startIdx + perPage);
+
+  const selectedSet = new Set(state.adminSelectedIds.map(String));
+  const allPageSelected = pageItems.length > 0 && pageItems.every((u) => selectedSet.has(String(u.id)));
+  const hasFilters = Boolean(state.adminSearch || state.adminCategory || state.adminBranch || state.adminStatus);
+
+  return `
+    <div class="admin-panel">
+      <div class="admin-toolbar">
+        <div class="admin-toolbar-row">
+          <div class="admin-filter-group">
+            <input
+              type="search"
+              id="admin-eq-search"
+              class="admin-search-input"
+              placeholder="Search title, make, model, category, or stock #..."
+              value="${escapeHtml(state.adminSearch)}"
+            />
+            <select id="admin-eq-cat" class="admin-select" aria-label="Filter by category">
+              <option value="">All Categories</option>
+              ${allCategories.map((c) => `<option value="${escapeHtml(c)}" ${state.adminCategory === c ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}
+            </select>
+            <select id="admin-eq-branch" class="admin-select" aria-label="Filter by branch">
+              <option value="">All Branches</option>
+              <option value="Manchester" ${state.adminBranch === 'Manchester' ? 'selected' : ''}>Manchester</option>
+              <option value="Hermon" ${state.adminBranch === 'Hermon' ? 'selected' : ''}>Hermon</option>
+            </select>
+            <select id="admin-eq-status" class="admin-select" aria-label="Filter by status">
+              <option value="">All Statuses</option>
+              <option value="Available" ${state.adminStatus === 'Available' ? 'selected' : ''}>Available</option>
+              <option value="On Rent" ${state.adminStatus === 'On Rent' ? 'selected' : ''}>On Rent</option>
+              <option value="Maintenance" ${state.adminStatus === 'Maintenance' ? 'selected' : ''}>Maintenance</option>
+              <option value="Unavailable" ${state.adminStatus === 'Unavailable' ? 'selected' : ''}>Unavailable</option>
+            </select>
+            <select id="admin-eq-sort" class="admin-select" aria-label="Sort inventory">
+              <option value="featured" ${state.adminSort === 'featured' ? 'selected' : ''}>Sort: Featured</option>
+              <option value="title-asc" ${state.adminSort === 'title-asc' ? 'selected' : ''}>Title A–Z</option>
+              <option value="category" ${state.adminSort === 'category' ? 'selected' : ''}>Category</option>
+              <option value="price-asc" ${state.adminSort === 'price-asc' ? 'selected' : ''}>Daily Rate: Low → High</option>
+              <option value="price-desc" ${state.adminSort === 'price-desc' ? 'selected' : ''}>Daily Rate: High → Low</option>
+              <option value="stock" ${state.adminSort === 'stock' ? 'selected' : ''}>Stock #</option>
+            </select>
+            ${hasFilters ? `<button type="button" class="admin-btn admin-btn--sm" id="admin-clear-filters-btn">Clear</button>` : ''}
+          </div>
+          <div class="admin-btn-group">
+            <button type="button" class="admin-btn" id="admin-export-csv-btn">Export CSV</button>
+          </div>
+        </div>
+      </div>
+
+      ${state.adminSelectedIds.length > 0 ? `
+        <div class="admin-bulk-bar">
+          <div>
+            <strong>${state.adminSelectedIds.length}</strong> unit${state.adminSelectedIds.length === 1 ? '' : 's'} selected
+          </div>
+          <div class="admin-btn-group">
+            <button type="button" class="admin-btn admin-btn--sm" data-bulk-status="Available">Mark Available</button>
+            <button type="button" class="admin-btn admin-btn--sm" data-bulk-status="On Rent">Mark On Rent</button>
+            <button type="button" class="admin-btn admin-btn--sm" data-bulk-status="Maintenance">Mark Maintenance</button>
+            <select id="admin-bulk-branch-select" class="admin-select" style="padding:4px 8px;font-size:12px;">
+              <option value="">Move Branch...</option>
+              <option value="Manchester, ME">Manchester, ME</option>
+              <option value="Hermon, ME">Hermon, ME</option>
+              <option value="Manchester & Hermon, ME">Both Branches</option>
+            </select>
+            <button type="button" class="admin-btn admin-btn--sm" id="admin-clear-sel-btn">Deselect</button>
+          </div>
+        </div>
+      ` : ''}
+
+      <div class="admin-table-wrap">
+        <table class="admin-table">
+          <thead>
             <tr>
-              <td><strong>${escapeHtml(u.stock_number || '—')}</strong></td>
-              <td>
-                <div style="font-weight:700;">${escapeHtml(u.title)}</div>
-                <div style="font-size:12px;color:#64748b;">${escapeHtml(u.summary_specs || '').slice(0, 65)}</div>
-              </td>
-              <td>${escapeHtml(u.category)}</td>
-              <td>${escapeHtml(u.location)}</td>
-              <td><strong>$${fmtMoney(u.daily_rate)}</strong></td>
-              <td>$${fmtMoney(u.weekend_rate)}</td>
-              <td><strong>$${fmtMoney(u.weekly_rate)}</strong></td>
-              <td><strong>$${fmtMoney(u.monthly_rate)}</strong></td>
-              <td><span class="status-badge status-${escapeHtml(u.status || 'Available')}">${escapeHtml(u.status || 'Available')}</span></td>
-              <td style="white-space:nowrap;">
-                <button type="button" class="btn-filter-dark" style="padding:5px 10px;font-size:12px;" data-edit-eq="${u.id}">Edit</button>
-                <button type="button" class="btn-filter-dark" style="padding:5px 10px;font-size:12px;background:#991b1b;" data-del-eq="${u.id}">Delete</button>
-              </td>
+              <th style="width:36px;"><input type="checkbox" id="admin-select-all" ${allPageSelected ? 'checked' : ''} aria-label="Select all on page" /></th>
+              <th style="width:36px;" title="Featured on catalog">★</th>
+              <th>Unit</th>
+              <th>Category</th>
+              <th>Branch</th>
+              <th>Daily</th>
+              <th>Weekend</th>
+              <th>Weekly</th>
+              <th>Monthly</th>
+              <th>Status</th>
+              <th>Actions</th>
             </tr>
-          `).join('')}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            ${pageItems.length === 0 ? `
+              <tr>
+                <td colspan="11" style="text-align:center;padding:36px;color:#64748b;">
+                  No equipment units match your current filters.
+                </td>
+              </tr>
+            ` : pageItems.map((u) => {
+              const st = normalizeUnitStatus(u.status);
+              const imgUrl = sanitizeUrl(u.image_url, '/images/categories/cta1.svg');
+              return `
+                <tr>
+                  <td>
+                    <input type="checkbox" class="admin-row-cb" data-select-id="${escapeHtml(u.id)}" ${selectedSet.has(String(u.id)) ? 'checked' : ''} aria-label="Select ${escapeHtml(u.title)}" />
+                  </td>
+                  <td>
+                    <button type="button" class="admin-star-btn ${u.is_featured ? 'active' : ''}" data-toggle-featured="${escapeHtml(u.id)}" title="${u.is_featured ? 'Featured unit (click to unfeature)' : 'Click to feature'}">
+                      ${u.is_featured ? '★' : '☆'}
+                    </button>
+                  </td>
+                  <td>
+                    <div class="admin-unit-cell">
+                      <img src="${escapeHtml(imgUrl)}" alt="" class="admin-unit-thumb" loading="lazy" data-fallback-equipment="1" />
+                      <div>
+                        <div class="admin-unit-title">${escapeHtml(u.title)}</div>
+                        <div class="admin-unit-sub">
+                          ${u.stock_number ? `<strong>#${escapeHtml(u.stock_number)}</strong> · ` : ''}${escapeHtml(u.make || '')}${u.summary_specs ? ` · ${escapeHtml(u.summary_specs).slice(0, 52)}` : ''}
+                        </div>
+                      </div>
+                    </div>
+                  </td>
+                  <td><span class="admin-cat-chip">${escapeHtml(u.category)}</span></td>
+                  <td style="white-space:nowrap;">${escapeHtml(u.location || 'Both')}</td>
+                  <td class="admin-rate-cell"><strong>$${fmtMoney(u.daily_rate)}</strong></td>
+                  <td class="admin-rate-cell">$${fmtMoney(u.weekend_rate)}</td>
+                  <td class="admin-rate-cell"><strong>$${fmtMoney(u.weekly_rate)}</strong></td>
+                  <td class="admin-rate-cell"><strong>$${fmtMoney(u.monthly_rate)}</strong></td>
+                  <td>
+                    <select
+                      class="admin-inline-status admin-inline-status--${statusClassSuffix(st)}"
+                      data-inline-status="${escapeHtml(u.id)}"
+                      aria-label="Status for ${escapeHtml(u.title)}"
+                    >
+                      ${['Available', 'On Rent', 'Maintenance', 'Unavailable'].map((opt) => `<option value="${opt}" ${st === opt ? 'selected' : ''}>${opt}</option>`).join('')}
+                    </select>
+                  </td>
+                  <td>
+                    <div class="admin-row-actions">
+                      <button type="button" class="admin-btn admin-btn--dark admin-btn--sm" data-edit-eq="${escapeHtml(u.id)}">Edit</button>
+                      <button type="button" class="admin-btn admin-btn--sm" data-dup-eq="${escapeHtml(u.id)}" title="Duplicate unit">Copy</button>
+                      <a href="/inventory/${escapeHtml(u.id)}" data-nav="/inventory/${escapeHtml(u.id)}" class="admin-btn admin-btn--sm" title="View on website">View</a>
+                      <button type="button" class="admin-btn admin-btn--danger admin-btn--sm" data-del-eq="${escapeHtml(u.id)}" title="Delete unit">✕</button>
+                    </div>
+                  </td>
+                </tr>
+              `;
+            }).join('')}
+          </tbody>
+        </table>
+      </div>
+
+      <div class="admin-pagination">
+        <div>
+          Showing <strong>${totalFiltered ? startIdx + 1 : 0}–${Math.min(startIdx + perPage, totalFiltered)}</strong> of <strong>${totalFiltered}</strong> units
+          ${hasFilters ? ` (filtered from ${state.equipment.length})` : ''}
+        </div>
+        <div class="admin-btn-group">
+          <label style="font-size:12.5px;display:inline-flex;align-items:center;gap:6px;">
+            Per page:
+            <select id="admin-per-page" class="admin-select" style="padding:4px 8px;font-size:12.5px;">
+              ${['25', '50', '100', 'all'].map((n) => `<option value="${n}" ${String(state.adminPerPage) === n ? 'selected' : ''}>${n === 'all' ? 'All' : n}</option>`).join('')}
+            </select>
+          </label>
+          <button type="button" class="admin-btn admin-btn--sm" id="admin-prev-page" ${state.adminPage <= 1 ? 'disabled' : ''}>← Prev</button>
+          <span style="font-weight:700;padding:0 4px;">Page ${state.adminPage} / ${totalPages}</span>
+          <button type="button" class="admin-btn admin-btn--sm" id="admin-next-page" ${state.adminPage >= totalPages ? 'disabled' : ''}>Next →</button>
+        </div>
+      </div>
     </div>
   `;
 }
 
 function bindAdminInventoryEvents(root) {
+  const rerenderTab = (focusId = null) => {
+    const tabEl = document.getElementById('admin-tab-content');
+    if (tabEl) {
+      tabEl.innerHTML = renderAdminInventoryTab();
+      bindAdminInventoryEvents(root);
+      if (focusId) {
+        const el = document.getElementById(focusId);
+        if (el) {
+          el.focus();
+          if (el.setSelectionRange) el.setSelectionRange(el.value.length, el.value.length);
+        }
+      }
+    }
+  };
+
   const searchEl = document.getElementById('admin-eq-search');
   if (searchEl) {
     searchEl.addEventListener('input', (e) => {
       state.adminSearch = e.target.value;
-      renderAdminView(root);
-      const input = document.getElementById('admin-eq-search');
-      if (input) {
-        input.focus();
-        input.setSelectionRange(input.value.length, input.value.length);
+      state.adminPage = 1;
+      rerenderTab('admin-eq-search');
+    });
+  }
+
+  const bindSelectFilter = (id, key) => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.addEventListener('change', (e) => {
+        state[key] = e.target.value;
+        state.adminPage = 1;
+        rerenderTab();
+      });
+    }
+  };
+  bindSelectFilter('admin-eq-cat', 'adminCategory');
+  bindSelectFilter('admin-eq-branch', 'adminBranch');
+  bindSelectFilter('admin-eq-status', 'adminStatus');
+  bindSelectFilter('admin-eq-sort', 'adminSort');
+
+  const clearBtn = document.getElementById('admin-clear-filters-btn');
+  if (clearBtn) {
+    clearBtn.addEventListener('click', () => {
+      state.adminSearch = '';
+      state.adminCategory = '';
+      state.adminBranch = '';
+      state.adminStatus = '';
+      state.adminPage = 1;
+      rerenderTab();
+    });
+  }
+
+  const perPageEl = document.getElementById('admin-per-page');
+  if (perPageEl) {
+    perPageEl.addEventListener('change', (e) => {
+      state.adminPerPage = e.target.value === 'all' ? 'all' : Number(e.target.value);
+      state.adminPage = 1;
+      rerenderTab();
+    });
+  }
+
+  const prevBtn = document.getElementById('admin-prev-page');
+  if (prevBtn) {
+    prevBtn.addEventListener('click', () => {
+      if (state.adminPage > 1) {
+        state.adminPage -= 1;
+        rerenderTab();
       }
     });
   }
 
-  const addBtn = document.getElementById('admin-add-eq-btn');
-  if (addBtn) {
-    addBtn.addEventListener('click', () => openAdminEquipmentModal(null, root));
+  const nextBtn = document.getElementById('admin-next-page');
+  if (nextBtn) {
+    nextBtn.addEventListener('click', () => {
+      state.adminPage += 1;
+      rerenderTab();
+    });
   }
 
+  // Row selection & Select All
+  const selectAllEl = document.getElementById('admin-select-all');
+  if (selectAllEl) {
+    selectAllEl.addEventListener('change', () => {
+      const checked = selectAllEl.checked;
+      const pageIds = Array.from(document.querySelectorAll('.admin-row-cb')).map((cb) => cb.getAttribute('data-select-id'));
+      const set = new Set(state.adminSelectedIds.map(String));
+      pageIds.forEach((id) => {
+        if (checked) set.add(String(id));
+        else set.delete(String(id));
+      });
+      state.adminSelectedIds = Array.from(set);
+      rerenderTab();
+    });
+  }
+
+  document.querySelectorAll('.admin-row-cb').forEach((cb) => {
+    cb.addEventListener('change', () => {
+      const id = String(cb.getAttribute('data-select-id'));
+      const set = new Set(state.adminSelectedIds.map(String));
+      if (cb.checked) set.add(id);
+      else set.delete(id);
+      state.adminSelectedIds = Array.from(set);
+      rerenderTab();
+    });
+  });
+
+  const clearSelBtn = document.getElementById('admin-clear-sel-btn');
+  if (clearSelBtn) {
+    clearSelBtn.addEventListener('click', () => {
+      state.adminSelectedIds = [];
+      rerenderTab();
+    });
+  }
+
+  // Bulk status updates
+  document.querySelectorAll('[data-bulk-status]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const nextStatus = btn.getAttribute('data-bulk-status');
+      const ids = state.adminSelectedIds.map(Number).filter(Boolean);
+      if (!ids.length) return;
+      const res = await adminFetch('/api/admin/equipment/bulk', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids, status: nextStatus })
+      });
+      if (res.ok) {
+        state.equipment.forEach((u) => {
+          if (ids.includes(Number(u.id))) u.status = nextStatus;
+        });
+        state.adminSelectedIds = [];
+        renderAdminShell(root);
+        showAdminToast(`Marked ${ids.length} unit${ids.length === 1 ? '' : 's'} as ${nextStatus}.`);
+      } else {
+        showAdminToast('Bulk status update failed.', true);
+      }
+    });
+  });
+
+  const bulkBranchSel = document.getElementById('admin-bulk-branch-select');
+  if (bulkBranchSel) {
+    bulkBranchSel.addEventListener('change', async () => {
+      const loc = bulkBranchSel.value;
+      const ids = state.adminSelectedIds.map(Number).filter(Boolean);
+      if (!loc || !ids.length) return;
+      const res = await adminFetch('/api/admin/equipment/bulk', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids, location: loc })
+      });
+      if (res.ok) {
+        state.equipment.forEach((u) => {
+          if (ids.includes(Number(u.id))) u.location = loc;
+        });
+        state.adminSelectedIds = [];
+        renderAdminShell(root);
+        showAdminToast(`Moved ${ids.length} unit${ids.length === 1 ? '' : 's'} to ${loc}.`);
+      } else {
+        showAdminToast('Bulk branch move failed.', true);
+      }
+    });
+  }
+
+  // Inline 1-click status change
+  document.querySelectorAll('[data-inline-status]').forEach((sel) => {
+    sel.addEventListener('change', async () => {
+      const id = sel.getAttribute('data-inline-status');
+      const nextStatus = sel.value;
+      const res = await adminFetch(`/api/admin/equipment/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: nextStatus })
+      });
+      if (res.ok) {
+        const unit = state.equipment.find((u) => String(u.id) === String(id));
+        if (unit) unit.status = nextStatus;
+        renderAdminShell(root);
+        showAdminToast(`Updated status to "${nextStatus}".`);
+      } else {
+        showAdminToast('Could not update unit status.', true);
+        rerenderTab();
+      }
+    });
+  });
+
+  // Inline 1-click featured toggle
+  document.querySelectorAll('[data-toggle-featured]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.getAttribute('data-toggle-featured');
+      const unit = state.equipment.find((u) => String(u.id) === String(id));
+      if (!unit) return;
+      const nextFeatured = unit.is_featured ? 0 : 1;
+      const res = await adminFetch(`/api/admin/equipment/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ is_featured: Boolean(nextFeatured) })
+      });
+      if (res.ok) {
+        unit.is_featured = nextFeatured;
+        rerenderTab();
+        showAdminToast(nextFeatured ? 'Added to featured units.' : 'Removed from featured units.');
+      } else {
+        showAdminToast('Could not update featured state.', true);
+      }
+    });
+  });
+
+  // Edit / Duplicate / Delete buttons
   document.querySelectorAll('[data-edit-eq]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const id = btn.getAttribute('data-edit-eq');
@@ -1863,18 +3735,29 @@ function bindAdminInventoryEvents(root) {
     });
   });
 
+  document.querySelectorAll('[data-dup-eq]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.getAttribute('data-dup-eq');
+      const unit = state.equipment.find((u) => String(u.id) === String(id));
+      if (!unit) return;
+      const clone = { ...unit, id: null, title: `${unit.title} (Copy)`, stock_number: '' };
+      openAdminEquipmentModal(clone, root, { forceCreate: true });
+    });
+  });
+
   document.querySelectorAll('[data-del-eq]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const id = btn.getAttribute('data-del-eq');
       const unit = state.equipment.find((u) => String(u.id) === String(id));
-      if (!confirm(`Delete "${unit ? unit.title : id}" from inventory?`)) return;
-      const res = await fetch(`/api/admin/equipment/${id}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${state.adminToken}` }
-      });
+      if (!confirm(`Delete "${unit ? unit.title : id}" from inventory? This cannot be undone.`)) return;
+      const res = await adminFetch(`/api/admin/equipment/${id}`, { method: 'DELETE' });
       if (res.ok) {
+        state.adminSelectedIds = state.adminSelectedIds.filter((sid) => String(sid) !== String(id));
         await loadInitialData();
-        renderAdminView(root);
+        renderAdminShell(root);
+        showAdminToast('Equipment unit deleted.');
+      } else {
+        showAdminToast('Failed to delete equipment unit.', true);
       }
     });
   });
@@ -1882,36 +3765,39 @@ function bindAdminInventoryEvents(root) {
   const exportBtn = document.getElementById('admin-export-csv-btn');
   if (exportBtn) {
     exportBtn.addEventListener('click', () => {
-      const headers = ['id', 'stock_number', 'title', 'make', 'model', 'category', 'vehicle_type', 'location', 'daily_rate', 'weekend_rate', 'weekly_rate', 'monthly_rate', 'fuel_type', 'horsepower', 'weight', 'summary_specs'];
-      const csvRows = [headers.join(',')];
-      for (const u of state.equipment) {
-        csvRows.push(headers.map((h) => `"${String(u[h] ?? '').replace(/"/g, '""')}"`).join(','));
-      }
-      const blob = new Blob([csvRows.join('\n')], { type: 'text/csv' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = 'maine-equipment-rentals-inventory.csv';
-      a.click();
+      const list = getFilteredAdminEquipment();
+      exportEquipmentCsv(list);
+      showAdminToast(`Exported ${list.length} units to CSV.`);
     });
   }
 }
 
-function openAdminEquipmentModal(unit, root) {
+function openAdminEquipmentModal(unit, root, { forceCreate = false } = {}) {
   const dialog = document.getElementById('admin-eq-modal');
   const titleEl = document.getElementById('admin-eq-modal-title');
   const bodyEl = document.getElementById('admin-eq-modal-body');
-  const isEdit = Boolean(unit);
-  titleEl.textContent = isEdit ? `Edit Equipment: ${unit.title}` : 'Add New Rental Equipment';
+  const isEdit = Boolean(unit && unit.id && !forceCreate);
+  titleEl.textContent = isEdit ? `Edit Unit: ${unit.title}` : 'Add New Rental Equipment';
 
   const u = unit || {
-    title: '', make: 'Wacker Neuson', model: '', category: 'Excavators', vehicle_type: 'Excavator',
-    stock_number: '', location: 'Manchester', daily_rate: 250, weekend_rate: 375, weekly_rate: 850, monthly_rate: 2200,
-    summary_specs: '', fuel_type: 'Diesel', horsepower: '', weight: '', image_url: '/images/equipment/excavator-xcmg-xe27u.svg',
-    status: 'Available', is_new: 0
+    title: '', make: 'Wacker Neuson', model: '', year: '', category: 'Excavators', vehicle_type: 'Excavator',
+    stock_number: '', location: 'Manchester & Hermon, ME', daily_rate: 250, weekend_rate: 375, weekly_rate: 850, monthly_rate: 2200,
+    summary_specs: '', general_info: '', fuel_type: 'Diesel', engine: '', horsepower: '', weight: '', lift_capacity: '',
+    image_url: '/images/categories/cta1.svg', status: 'Available', is_new: 0, is_featured: 1
   };
+  const currentStatus = normalizeUnitStatus(u.status);
+  const previewSrc = sanitizeUrl(u.image_url, '/images/categories/cta1.svg');
 
   bodyEl.innerHTML = `
     <form id="admin-eq-form">
+      <div class="admin-modal-preview">
+        <img id="admin-eq-img-preview" src="${escapeHtml(previewSrc)}" alt="Unit preview" data-fallback-equipment="1" />
+        <div style="flex:1;">
+          <div style="font-weight:700;font-size:13px;color:#0f172a;margin-bottom:4px;">Equipment Photo URL</div>
+          <input type="text" id="admin-eq-img-input" name="image_url" class="ds-input" value="${escapeHtml(u.image_url || '')}" placeholder="https://... or /images/..." />
+        </div>
+      </div>
+
       <div class="ds-form-row-2">
         <div class="ds-form-group">
           <label style="font-size:12px;font-weight:700;">Full Title *</label>
@@ -1919,19 +3805,21 @@ function openAdminEquipmentModal(unit, root) {
         </div>
         <div class="ds-form-group">
           <label style="font-size:12px;font-weight:700;">Stock Number</label>
-          <input type="text" name="stock_number" class="ds-input" value="${escapeHtml(u.stock_number)}" />
+          <input type="text" name="stock_number" class="ds-input" value="${escapeHtml(u.stock_number || '')}" />
         </div>
       </div>
+
       <div class="ds-form-row-2">
         <div class="ds-form-group">
           <label style="font-size:12px;font-weight:700;">Make / Brand *</label>
-          <input type="text" name="make" class="ds-input" value="${escapeHtml(u.make)}" required />
+          <input type="text" name="make" class="ds-input" value="${escapeHtml(u.make || '')}" required />
         </div>
         <div class="ds-form-group">
           <label style="font-size:12px;font-weight:700;">Model *</label>
-          <input type="text" name="model" class="ds-input" value="${escapeHtml(u.model)}" required />
+          <input type="text" name="model" class="ds-input" value="${escapeHtml(u.model || '')}" required />
         </div>
       </div>
+
       <div class="ds-form-row-2">
         <div class="ds-form-group">
           <label style="font-size:12px;font-weight:700;">Category *</label>
@@ -1942,242 +3830,574 @@ function openAdminEquipmentModal(unit, root) {
         <div class="ds-form-group">
           <label style="font-size:12px;font-weight:700;">Branch Location</label>
           <select name="location" class="ds-select">
-            <option value="Manchester" ${u.location === 'Manchester' ? 'selected' : ''}>Manchester, ME</option>
-            <option value="Hermon" ${u.location === 'Hermon' ? 'selected' : ''}>Hermon, ME</option>
-            <option value="Manchester & Hermon" ${u.location === 'Manchester & Hermon' ? 'selected' : ''}>Both Branches</option>
+            <option value="Manchester & Hermon, ME" ${(u.location || '').includes('Manchester') && (u.location || '').includes('Hermon') ? 'selected' : ''}>Both Branches (Manchester &amp; Hermon)</option>
+            <option value="Manchester, ME" ${(u.location || '').includes('Manchester') && !(u.location || '').includes('Hermon') ? 'selected' : ''}>Manchester, ME</option>
+            <option value="Hermon, ME" ${(u.location || '').includes('Hermon') && !(u.location || '').includes('Manchester') ? 'selected' : ''}>Hermon, ME</option>
           </select>
         </div>
       </div>
+
+      <div class="ds-form-row-2">
+        <div class="ds-form-group">
+          <label style="font-size:12px;font-weight:700;">Status</label>
+          <select name="status" class="ds-select">
+            <option value="Available" ${currentStatus === 'Available' ? 'selected' : ''}>Available</option>
+            <option value="On Rent" ${currentStatus === 'On Rent' ? 'selected' : ''}>On Rent</option>
+            <option value="Maintenance" ${currentStatus === 'Maintenance' ? 'selected' : ''}>Maintenance</option>
+            <option value="Unavailable" ${currentStatus === 'Unavailable' ? 'selected' : ''}>Unavailable</option>
+          </select>
+        </div>
+        <div class="ds-form-group">
+          <label style="font-size:12px;font-weight:700;">Year</label>
+          <input type="number" name="year" class="ds-input" value="${escapeHtml(u.year ?? '')}" placeholder="e.g. 2025" />
+        </div>
+      </div>
+
       <div class="ds-form-row-2">
         <div class="ds-form-group">
           <label style="font-size:12px;font-weight:700;">Daily Rate ($)</label>
-          <input type="number" step="0.01" name="daily_rate" class="ds-input" value="${u.daily_rate ?? ''}" required />
+          <input type="number" step="0.01" name="daily_rate" class="ds-input" value="${u.daily_rate ?? ''}" />
         </div>
         <div class="ds-form-group">
           <label style="font-size:12px;font-weight:700;">Weekend Rate ($)</label>
-          <input type="number" step="0.01" name="weekend_rate" class="ds-input" value="${u.weekend_rate ?? ''}" required />
+          <input type="number" step="0.01" name="weekend_rate" class="ds-input" value="${u.weekend_rate ?? ''}" />
         </div>
       </div>
       <div class="ds-form-row-2">
         <div class="ds-form-group">
           <label style="font-size:12px;font-weight:700;">Weekly Rate ($)</label>
-          <input type="number" step="0.01" name="weekly_rate" class="ds-input" value="${u.weekly_rate ?? ''}" required />
+          <input type="number" step="0.01" name="weekly_rate" class="ds-input" value="${u.weekly_rate ?? ''}" />
         </div>
         <div class="ds-form-group">
           <label style="font-size:12px;font-weight:700;">Monthly Rate ($)</label>
-          <input type="number" step="0.01" name="monthly_rate" class="ds-input" value="${u.monthly_rate ?? ''}" required />
+          <input type="number" step="0.01" name="monthly_rate" class="ds-input" value="${u.monthly_rate ?? ''}" />
         </div>
       </div>
+
       <div class="ds-form-group">
         <label style="font-size:12px;font-weight:700;">Summary Specifications Banner</label>
-        <input type="text" name="summary_specs" class="ds-input" value="${escapeHtml(u.summary_specs)}" placeholder="e.g. 14,360lbs - 6 Way Blade - Open Cab" />
+        <input type="text" name="summary_specs" class="ds-input" value="${escapeHtml(u.summary_specs || '')}" placeholder="e.g. 14,360lbs - 6 Way Blade - Open Cab" />
       </div>
       <div class="ds-form-group">
-        <label style="font-size:12px;font-weight:700;">General Info (Displayed on Unit Detail Page)</label>
-        <textarea name="general_info" class="ds-input" rows="5" placeholder="Enter unit description, features, and specifications...">${escapeHtml(u.general_info || '')}</textarea>
+        <label style="font-size:12px;font-weight:700;">General Info (Unit Detail Page)</label>
+        <textarea name="general_info" class="ds-input" rows="4" placeholder="Enter unit description, features, and specifications...">${escapeHtml(u.general_info || '')}</textarea>
       </div>
+
       <div class="ds-form-row-2">
         <div class="ds-form-group">
           <label style="font-size:12px;font-weight:700;">Fuel Type</label>
-          <input type="text" name="fuel_type" class="ds-input" value="${escapeHtml(u.fuel_type)}" />
+          <input type="text" name="fuel_type" class="ds-input" value="${escapeHtml(u.fuel_type || '')}" />
         </div>
         <div class="ds-form-group">
-          <label style="font-size:12px;font-weight:700;">Horsepower</label>
-          <input type="text" name="horsepower" class="ds-input" value="${escapeHtml(u.horsepower)}" />
+          <label style="font-size:12px;font-weight:700;">Engine</label>
+          <input type="text" name="engine" class="ds-input" value="${escapeHtml(u.engine || '')}" />
         </div>
       </div>
       <div class="ds-form-row-2">
         <div class="ds-form-group">
-          <label style="font-size:12px;font-weight:700;">Operating Weight</label>
-          <input type="text" name="weight" class="ds-input" value="${escapeHtml(u.weight)}" />
+          <label style="font-size:12px;font-weight:700;">Horsepower</label>
+          <input type="text" name="horsepower" class="ds-input" value="${escapeHtml(u.horsepower || '')}" />
         </div>
         <div class="ds-form-group">
-          <label style="font-size:12px;font-weight:700;">Status</label>
-          <select name="status" class="ds-select">
-            <option value="Available" ${u.status === 'Available' ? 'selected' : ''}>Available</option>
-            <option value="Out on Rent" ${u.status === 'Out on Rent' ? 'selected' : ''}>Out on Rent</option>
-            <option value="Maintenance" ${u.status === 'Maintenance' ? 'selected' : ''}>Maintenance</option>
-          </select>
+          <label style="font-size:12px;font-weight:700;">Operating Weight</label>
+          <input type="text" name="weight" class="ds-input" value="${escapeHtml(u.weight || '')}" />
         </div>
       </div>
       <div class="ds-form-group">
-        <label style="font-size:12px;font-weight:700;">Image URL</label>
-        <input type="text" name="image_url" class="ds-input" value="${escapeHtml(u.image_url)}" />
+        <label style="font-size:12px;font-weight:700;">Lift / Load Capacity</label>
+        <input type="text" name="lift_capacity" class="ds-input" value="${escapeHtml(u.lift_capacity || '')}" />
       </div>
+
+      <div class="admin-checkbox-row">
+        <label>
+          <input type="checkbox" name="is_featured" ${u.is_featured !== 0 ? 'checked' : ''} />
+          Featured Unit (prioritized in catalog)
+        </label>
+        <label>
+          <input type="checkbox" name="is_new" ${u.is_new ? 'checked' : ''} />
+          Show "New" Badge
+        </label>
+      </div>
+
+      <div id="admin-eq-form-err" style="color:#b10000;font-weight:700;font-size:13px;margin-bottom:10px;"></div>
       <div class="ds-submit-wrap">
-        <button type="submit" class="btn-red" style="width:100%;">${isEdit ? 'Save Changes' : 'Create Equipment Unit'}</button>
+        <button type="submit" id="admin-eq-submit-btn" class="btn-red" style="width:100%;">${isEdit ? 'Save Changes' : 'Create Equipment Unit'}</button>
       </div>
     </form>
   `;
 
   dialog.showModal();
 
+  const imgInput = document.getElementById('admin-eq-img-input');
+  const imgPrev = document.getElementById('admin-eq-img-preview');
+  if (imgInput && imgPrev) {
+    imgInput.addEventListener('input', () => {
+      imgPrev.src = sanitizeUrl(imgInput.value, '/images/categories/cta1.svg');
+    });
+  }
+
   document.getElementById('admin-eq-form').addEventListener('submit', async (e) => {
     e.preventDefault();
+    const errEl = document.getElementById('admin-eq-form-err');
+    const submitBtn = document.getElementById('admin-eq-submit-btn');
+    errEl.textContent = '';
+    submitBtn.disabled = true;
+    submitBtn.textContent = isEdit ? 'Saving...' : 'Creating...';
+
     const fd = new FormData(e.target);
     const payload = Object.fromEntries(fd.entries());
+    payload.is_featured = Boolean(e.target.querySelector('input[name="is_featured"]').checked);
+    payload.is_new = Boolean(e.target.querySelector('input[name="is_new"]').checked);
+
     const url = isEdit ? `/api/admin/equipment/${unit.id}` : '/api/admin/equipment';
     const method = isEdit ? 'PUT' : 'POST';
 
-    const res = await fetch(url, {
-      method,
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${state.adminToken}`
-      },
-      body: JSON.stringify(payload)
-    });
-
-    if (res.ok) {
-      dialog.close();
-      await loadInitialData();
-      renderAdminView(root);
+    try {
+      const res = await adminFetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        dialog.close();
+        await loadInitialData();
+        renderAdminShell(root);
+        showAdminToast(isEdit ? 'Equipment changes saved!' : 'New equipment unit created!');
+      } else {
+        errEl.textContent = data.error || 'Failed to save equipment.';
+        submitBtn.disabled = false;
+        submitBtn.textContent = isEdit ? 'Save Changes' : 'Create Equipment Unit';
+      }
+    } catch {
+      errEl.textContent = 'Network error while saving equipment.';
+      submitBtn.disabled = false;
+      submitBtn.textContent = isEdit ? 'Save Changes' : 'Create Equipment Unit';
     }
   });
 }
 
 function renderAdminLeadsTab() {
-  if (state.adminLeads.length === 0) {
-    return `<div style="padding:36px;text-align:center;background:#f8fafc;border:1px solid #cbd5e1;">No leads or applications submitted yet.</div>`;
-  }
+  const filtered = getFilteredAdminLeads();
+  const hasFilters = Boolean(state.adminLeadSearch || state.adminLeadStatus || state.adminLeadType || state.adminLeadBranch);
 
   return `
-    <h2 style="margin-top:0;">Customer Quote Requests, Reservations &amp; Job Applications</h2>
-    <div style="overflow-x:auto;border:1px solid #cbd5e1;border-radius:4px;">
-      <table class="admin-table">
-        <thead>
-          <tr>
-            <th>ID / Date</th>
-            <th>Type</th>
-            <th>Customer</th>
-            <th>Branch</th>
-            <th>Equipment / Details</th>
-            <th>Comments / Resume</th>
-            <th>Status</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${state.adminLeads.map((l) => `
-            <tr>
-              <td style="white-space:nowrap;">
-                <strong>#${l.id}</strong><br/>
-                <span style="font-size:11.5px;color:#64748b;">${escapeHtml(l.created_at || '')}</span>
-              </td>
-              <td><strong style="text-transform:uppercase;font-size:12px;">${escapeHtml(l.lead_type)}</strong></td>
-              <td>
-                <strong>${escapeHtml(l.first_name)} ${escapeHtml(l.last_name)}</strong><br/>
-                <a href="mailto:${escapeHtml(l.email)}" style="color:#0284c7;">${escapeHtml(l.email)}</a><br/>
-                <a href="tel:${escapeHtml(l.phone)}">${escapeHtml(l.phone || '')}</a>
-              </td>
-              <td>${escapeHtml(l.location_preference || 'Manchester')}</td>
-              <td>
-                ${l.equipment_title ? `<strong>${escapeHtml(l.equipment_title)}</strong><br/>` : ''}
-                ${l.start_date ? `<span style="font-size:12px;">Dates: ${escapeHtml(l.start_date)} → ${escapeHtml(l.end_date || '?')}</span><br/>` : ''}
-                ${l.delivery_option ? `<span style="font-size:12px;">${escapeHtml(l.delivery_option)}</span>` : ''}
-                ${l.career_interests ? `<span style="font-size:12px;">Interests: ${escapeHtml(l.career_interests)}</span>` : ''}
-              </td>
-              <td style="max-width:280px;">
-                <div>${escapeHtml(l.comments || '')}</div>
-                ${l.resume_filename && l.resume_data ? `<a href="${l.resume_data}" download="${escapeHtml(l.resume_filename)}" class="btn-filter-dark" style="margin-top:6px;padding:4px 8px;font-size:11px;">📎 Download ${escapeHtml(l.resume_filename)}</a>` : ''}
-              </td>
-              <td>
-                <select class="filter-select" data-lead-status="${l.id}" style="padding:5px 8px;font-size:13px;font-weight:700;">
-                  ${['New', 'Contacted', 'Quoted', 'Booked', 'Archived'].map((st) => `<option value="${st}" ${l.status === st ? 'selected' : ''}>${st}</option>`).join('')}
-                </select>
-              </td>
-            </tr>
-          `).join('')}
-        </tbody>
-      </table>
+    <div class="admin-panel">
+      <div class="admin-toolbar">
+        <div class="admin-toolbar-row">
+          <div class="admin-filter-group">
+            <input
+              type="search"
+              id="admin-lead-search"
+              class="admin-search-input"
+              placeholder="Search customer name, email, phone, or equipment..."
+              value="${escapeHtml(state.adminLeadSearch)}"
+            />
+            <select id="admin-lead-status-filter" class="admin-select" aria-label="Filter leads by status">
+              <option value="">All Statuses</option>
+              ${['New', 'Contacted', 'Quoted', 'Booked', 'Archived'].map((st) => `<option value="${st}" ${state.adminLeadStatus === st ? 'selected' : ''}>${st}</option>`).join('')}
+            </select>
+            <select id="admin-lead-type-filter" class="admin-select" aria-label="Filter leads by type">
+              <option value="">All Types</option>
+              ${['quote', 'availability', 'reservation', 'contact', 'careers', 'privacy'].map((t) => `<option value="${t}" ${state.adminLeadType === t ? 'selected' : ''}>${t.charAt(0).toUpperCase() + t.slice(1)}</option>`).join('')}
+            </select>
+            <select id="admin-lead-branch-filter" class="admin-select" aria-label="Filter leads by branch">
+              <option value="">All Branches</option>
+              <option value="Manchester" ${state.adminLeadBranch === 'Manchester' ? 'selected' : ''}>Manchester</option>
+              <option value="Hermon" ${state.adminLeadBranch === 'Hermon' ? 'selected' : ''}>Hermon</option>
+            </select>
+            ${hasFilters ? `<button type="button" class="admin-btn admin-btn--sm" id="admin-lead-clear-btn">Clear</button>` : ''}
+          </div>
+          <div class="admin-btn-group">
+            <button type="button" class="admin-btn" id="admin-export-leads-btn">Export Leads CSV</button>
+          </div>
+        </div>
+      </div>
+
+      ${filtered.length === 0 ? `
+        <div style="padding:44px 20px;text-align:center;color:#64748b;">
+          ${state.adminLeads.length === 0 ? 'No customer inquiries or applications submitted yet.' : 'No leads match your current filters.'}
+        </div>
+      ` : `
+        <div class="admin-table-wrap">
+          <table class="admin-table">
+            <thead>
+              <tr>
+                <th>ID / Date</th>
+                <th>Type</th>
+                <th>Customer</th>
+                <th>Branch</th>
+                <th>Equipment / Dates</th>
+                <th>Message / Attachment</th>
+                <th>Status</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              ${filtered.map((l) => `
+                <tr>
+                  <td style="white-space:nowrap;">
+                    <strong>#${escapeHtml(l.id)}</strong><br/>
+                    <span style="font-size:11.5px;color:#64748b;">${escapeHtml(l.created_at || '')}</span>
+                  </td>
+                  <td><span class="admin-cat-chip" style="text-transform:uppercase;">${escapeHtml(l.lead_type)}</span></td>
+                  <td>
+                    <strong>${escapeHtml(l.first_name)} ${escapeHtml(l.last_name)}</strong><br/>
+                    <a href="mailto:${escapeHtml(l.email)}" style="color:#0284c7;font-weight:600;">${escapeHtml(l.email)}</a><br/>
+                    ${l.phone ? `<a href="tel:${escapeHtml(l.phone)}" style="color:#334155;">${escapeHtml(l.phone)}</a>` : ''}
+                  </td>
+                  <td style="white-space:nowrap;">${escapeHtml(l.location_preference || 'Manchester')}</td>
+                  <td>
+                    ${l.equipment_title ? `<strong>${escapeHtml(l.equipment_title)}</strong><br/>` : ''}
+                    ${l.start_date ? `<span style="font-size:12px;color:#475569;">${escapeHtml(l.start_date)} → ${escapeHtml(l.end_date || 'TBD')}</span><br/>` : ''}
+                    ${l.delivery_option ? `<span style="font-size:12px;color:#64748b;">${escapeHtml(l.delivery_option)}</span>` : ''}
+                    ${l.career_interests ? `<div style="font-size:12px;color:#475569;">Interests: ${escapeHtml(l.career_interests)}</div>` : ''}
+                  </td>
+                  <td style="max-width:300px;">
+                    <div style="white-space:pre-line;font-size:13px;color:#334155;">${escapeHtml(l.comments || '—')}</div>
+                    ${l.resume_filename && isSafeResumeData(l.resume_data) ? `<button type="button" data-download-lead-id="${escapeHtml(l.id)}" class="admin-btn admin-btn--dark admin-btn--sm" style="margin-top:6px;">📎 ${escapeHtml(l.resume_filename)}</button>` : ''}
+                  </td>
+                  <td>
+                    <select class="admin-select status-${escapeHtml(l.status || 'New')}" data-lead-status="${escapeHtml(l.id)}" style="padding:5px 8px;font-size:12.5px;border-radius:999px;">
+                      ${['New', 'Contacted', 'Quoted', 'Booked', 'Archived'].map((st) => `<option value="${st}" ${l.status === st ? 'selected' : ''}>${st}</option>`).join('')}
+                    </select>
+                  </td>
+                  <td>
+                    <div class="admin-row-actions">
+                      <button type="button" class="admin-btn admin-btn--sm" data-lead-to-deal="${escapeHtml(l.id)}" title="Send to CRM Pipeline">→ CRM</button>
+                      <button type="button" class="admin-btn admin-btn--danger admin-btn--sm" data-del-lead="${escapeHtml(l.id)}" title="Delete lead">✕</button>
+                    </div>
+                  </td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+        <div class="admin-pagination">
+          <div>Showing <strong>${filtered.length}</strong> of <strong>${state.adminLeads.length}</strong> submissions</div>
+        </div>
+      `}
     </div>
   `;
 }
 
 function bindAdminLeadsEvents(root) {
+  const rerenderLeads = (focusId = null) => {
+    const tabEl = document.getElementById('admin-tab-content');
+    if (tabEl) {
+      tabEl.innerHTML = renderAdminLeadsTab();
+      bindAdminLeadsEvents(root);
+      if (focusId) {
+        const el = document.getElementById(focusId);
+        if (el) {
+          el.focus();
+          if (el.setSelectionRange) el.setSelectionRange(el.value.length, el.value.length);
+        }
+      }
+    }
+  };
+
+  const searchEl = document.getElementById('admin-lead-search');
+  if (searchEl) {
+    searchEl.addEventListener('input', (e) => {
+      state.adminLeadSearch = e.target.value;
+      rerenderLeads('admin-lead-search');
+    });
+  }
+
+  const bindSelect = (id, key) => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.addEventListener('change', (e) => {
+        state[key] = e.target.value;
+        rerenderLeads();
+      });
+    }
+  };
+  bindSelect('admin-lead-status-filter', 'adminLeadStatus');
+  bindSelect('admin-lead-type-filter', 'adminLeadType');
+  bindSelect('admin-lead-branch-filter', 'adminLeadBranch');
+
+  const clearBtn = document.getElementById('admin-lead-clear-btn');
+  if (clearBtn) {
+    clearBtn.addEventListener('click', () => {
+      state.adminLeadSearch = '';
+      state.adminLeadStatus = '';
+      state.adminLeadType = '';
+      state.adminLeadBranch = '';
+      rerenderLeads();
+    });
+  }
+
+  const exportBtn = document.getElementById('admin-export-leads-btn');
+  if (exportBtn) {
+    exportBtn.addEventListener('click', () => {
+      const list = getFilteredAdminLeads();
+      exportLeadsCsv(list);
+      showAdminToast(`Exported ${list.length} leads to CSV.`);
+    });
+  }
+
+  document.querySelectorAll('[data-download-lead-id]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.getAttribute('data-download-lead-id');
+      const lead = state.adminLeads.find((l) => String(l.id) === String(id));
+      if (!lead || !isSafeResumeData(lead.resume_data)) return;
+      try {
+        const commaIdx = lead.resume_data.indexOf(',');
+        const header = lead.resume_data.slice(0, commaIdx);
+        const mimeMatch = header.match(/^data:([^;]+);base64$/);
+        if (!mimeMatch) return;
+        const bin = atob(lead.resume_data.slice(commaIdx + 1));
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const blob = new Blob([bytes], { type: mimeMatch[1] });
+        const blobUrl = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.download = lead.resume_filename || 'resume';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+      } catch {
+        showAdminToast('Unable to download attachment.', true);
+      }
+    });
+  });
+
   document.querySelectorAll('[data-lead-status]').forEach((sel) => {
     sel.addEventListener('change', async (e) => {
       const id = sel.getAttribute('data-lead-status');
       const status = e.target.value;
-      await fetch(`/api/admin/leads/${id}`, {
+      const res = await adminFetch(`/api/admin/leads/${id}`, {
         method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${state.adminToken}`
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status })
       });
-      renderAdminView(root);
+      if (res.ok) {
+        const lead = state.adminLeads.find((l) => String(l.id) === String(id));
+        if (lead) lead.status = status;
+        renderAdminShell(root);
+        showAdminToast(`Lead #${id} marked as ${status}.`);
+      } else {
+        showAdminToast('Failed to update lead status.', true);
+      }
+    });
+  });
+
+  document.querySelectorAll('[data-lead-to-deal]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.getAttribute('data-lead-to-deal');
+      const lead = state.adminLeads.find((l) => String(l.id) === String(id));
+      if (!lead || !window.MERAdminCRM) return;
+      window.MERAdminCRM.openDealModal(
+        {
+          state,
+          adminFetch,
+          escapeHtml,
+          reloadCrm: async () => {
+            await Promise.all([refreshAdminCrm(), refreshAdminAnalytics()]);
+            state.adminTab = 'crm';
+            state.adminCrmSubTab = 'pipeline';
+            renderAdminShell(root);
+          },
+          showToast: showAdminToast
+        },
+        null,
+        {
+          lead_id: lead.id,
+          title: `${lead.first_name || ''} ${lead.last_name || ''} — ${lead.equipment_title || lead.lead_type || 'Rental Inquiry'}`.trim(),
+          contact_name: `${lead.first_name || ''} ${lead.last_name || ''}`.trim(),
+          email: lead.email || '',
+          phone: lead.phone || '',
+          equipment_interest: lead.equipment_title || '',
+          branch: lead.location_preference || 'Manchester',
+          source: 'Website',
+          notes: lead.comments || ''
+        }
+      );
+    });
+  });
+
+  document.querySelectorAll('[data-del-lead]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.getAttribute('data-del-lead');
+      if (!confirm(`Permanently delete lead #${id}?`)) return;
+      const res = await adminFetch(`/api/admin/leads/${id}`, { method: 'DELETE' });
+      if (res.ok) {
+        state.adminLeads = state.adminLeads.filter((l) => String(l.id) !== String(id));
+        renderAdminShell(root);
+        showAdminToast(`Lead #${id} deleted.`);
+      } else {
+        showAdminToast('Failed to delete lead.', true);
+      }
     });
   });
 }
 
 function renderAdminSettingsTab() {
   const s = state.settings;
+  const currentEmail = (state.adminUser && state.adminUser.email) || '';
+  const emails = [...(state.adminAllowedEmails || [])].sort();
+
   return `
-    <div class="locations-grid">
-      <div class="location-card">
-        <div class="location-card-header" style="background:#0c0d0d;">Notification Emails &amp; Branch Info</div>
-        <div class="location-card-body">
-          <form id="admin-settings-form">
-            <div class="ds-form-group">
-              <label style="font-weight:700;font-size:13px;">Primary Lead Notification Email(s)</label>
-              <input type="text" name="notification_email" class="ds-input" value="${escapeHtml(s.notification_email || 'rentals@maineequipmentrentals.com')}" />
-            </div>
-            <div class="ds-form-row-2">
-              <div class="ds-form-group">
-                <label style="font-weight:700;font-size:13px;">Manchester Phone</label>
-                <input type="text" name="manchester_phone" class="ds-input" value="${escapeHtml(s.manchester_phone || '207.621.2160')}" />
-              </div>
-              <div class="ds-form-group">
-                <label style="font-weight:700;font-size:13px;">Hermon Phone</label>
-                <input type="text" name="hermon_phone" class="ds-input" value="${escapeHtml(s.hermon_phone || '207.605.0320')}" />
-              </div>
-            </div>
-            <div class="ds-form-group">
-              <label style="font-weight:700;font-size:13px;">Change Admin Password (leave blank to keep current)</label>
-              <input type="password" name="new_admin_password" class="ds-input" placeholder="New password..." />
-            </div>
-            <button type="submit" class="btn-red">Save Settings</button>
-            <span id="settings-saved-msg" style="margin-left:12px;color:#166534;font-weight:700;"></span>
+    <div class="admin-settings-grid">
+      <div class="admin-card">
+        <div class="admin-card-head">
+          <h3>Authorized Admin Team (${emails.length})</h3>
+          <span style="font-size:12px;color:#cbd5e1;">Google Sign-In Allowlist</span>
+        </div>
+        <div class="admin-card-body">
+          <p style="margin:0 0 12px;font-size:13.5px;color:#475569;">
+            Only Google accounts listed below can sign in to the MER Admin Portal. Adding or removing someone takes effect immediately.
+          </p>
+          <form id="admin-add-email-form" class="admin-team-add-row">
+            <input
+              type="email"
+              id="admin-new-email-input"
+              class="ds-input"
+              placeholder="name@maineequipmentrentals.com or name@sr1companies.com"
+              required
+              style="flex:1;"
+            />
+            <button type="submit" class="admin-btn admin-btn--primary">+ Add User</button>
           </form>
+          <div class="admin-team-list">
+            ${emails.map((email) => {
+              const isSelf = email.toLowerCase() === currentEmail.toLowerCase();
+              return `
+                <div class="admin-team-item">
+                  <div>
+                    <span class="admin-team-email">${escapeHtml(email)}</span>
+                    ${isSelf ? '<span class="admin-you-badge">You</span>' : ''}
+                  </div>
+                  ${isSelf
+                    ? '<span style="font-size:12px;color:#94a3b8;font-weight:700;">Protected</span>'
+                    : `<button type="button" class="admin-btn admin-btn--danger admin-btn--sm" data-remove-admin-email="${escapeHtml(email)}">Remove</button>`}
+                </div>
+              `;
+            }).join('')}
+          </div>
         </div>
       </div>
 
-      <div class="location-card">
-        <div class="location-card-header" style="background:#0c0d0d;">Price Sheet PDF Manager</div>
-        <div class="location-card-body">
-          <p style="margin-top:0;color:#444;">
-            Your downloadable Price Sheet PDF (<code>/fckimages/pdf/New-Upgraded-Price-list-7-27-2026.pdf</code>) is automatically kept in sync with your equipment database rates, or you can upload a custom PDF file.
-          </p>
-          <div style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:18px;">
-            <a href="/fckimages/pdf/New-Upgraded-Price-list-7-27-2026.pdf" target="_blank" class="btn-filter-dark">📄 View Current PDF</a>
-            <button type="button" id="regen-pdf-btn" class="btn-red">🔄 Regenerate PDF from Live Rates</button>
+      <div style="display:flex;flex-direction:column;gap:22px;">
+        <div class="admin-card">
+          <div class="admin-card-head">
+            <h3>Branch Contact &amp; Lead Alerts</h3>
           </div>
-          <span id="pdf-regen-msg" style="color:#166534;font-weight:700;"></span>
+          <div class="admin-card-body">
+            <form id="admin-settings-form">
+              <div class="ds-form-group">
+                <label style="font-weight:700;font-size:13px;display:block;margin-bottom:4px;">Lead Notification Email(s)</label>
+                <input type="text" name="notification_email" class="ds-input" value="${escapeHtml(s.notification_email || 'rentals@maineequipmentrentals.com')}" />
+                <div style="font-size:12px;color:#64748b;margin-top:4px;">Separate multiple emails with commas.</div>
+              </div>
+              <div class="ds-form-row-2">
+                <div class="ds-form-group">
+                  <label style="font-weight:700;font-size:13px;display:block;margin-bottom:4px;">Manchester Phone</label>
+                  <input type="text" name="manchester_phone" class="ds-input" value="${escapeHtml(s.manchester_phone || '207.621.2160')}" />
+                </div>
+                <div class="ds-form-group">
+                  <label style="font-weight:700;font-size:13px;display:block;margin-bottom:4px;">Hermon Phone</label>
+                  <input type="text" name="hermon_phone" class="ds-input" value="${escapeHtml(s.hermon_phone || '207.605.0320')}" />
+                </div>
+              </div>
+              <button type="submit" class="admin-btn admin-btn--primary">Save Contact Settings</button>
+              <span id="settings-saved-msg" style="margin-left:12px;color:#166534;font-weight:700;font-size:13.5px;"></span>
+            </form>
+          </div>
+        </div>
+
+        <div class="admin-card">
+          <div class="admin-card-head">
+            <h3>Price Sheet &amp; Quick Exports</h3>
+          </div>
+          <div class="admin-card-body">
+            <p style="margin:0 0 14px;font-size:13.5px;color:#475569;">
+              Access the live interactive price sheet, downloadable PDF, or export full inventory and lead backups to CSV.
+            </p>
+            <div class="admin-btn-group">
+              <a href="/price-sheet" data-nav="/price-sheet" class="admin-btn admin-btn--dark">Interactive Price Sheet</a>
+              <a href="/fckimages/pdf/New-Upgraded-Price-list-7-27-2026.pdf" target="_blank" rel="noopener" class="admin-btn">View PDF</a>
+              <button type="button" id="regen-pdf-btn" class="admin-btn admin-btn--primary">Sync Price Sheet</button>
+              <button type="button" id="settings-export-inv-btn" class="admin-btn">Inventory CSV</button>
+              <button type="button" id="settings-export-leads-btn" class="admin-btn">Leads CSV</button>
+            </div>
+            <div id="pdf-regen-msg" style="margin-top:10px;color:#166534;font-weight:700;font-size:13.5px;"></div>
+          </div>
         </div>
       </div>
     </div>
   `;
 }
 
-function bindAdminSettingsEvents() {
+function bindAdminSettingsEvents(root) {
+  const saveAllowedEmails = async (nextList, successMsg) => {
+    const res = await adminFetch('/api/admin/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ admin_allowed_emails: nextList.join('\n') })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && Array.isArray(data.allowedEmails)) {
+      state.adminAllowedEmails = data.allowedEmails;
+      renderAdminShell(root);
+      showAdminToast(successMsg);
+    } else {
+      showAdminToast(data.error || 'Failed to update authorized team.', true);
+    }
+  };
+
+  const addEmailForm = document.getElementById('admin-add-email-form');
+  if (addEmailForm) {
+    addEmailForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const input = document.getElementById('admin-new-email-input');
+      const email = (input.value || '').trim().toLowerCase();
+      if (!email || !email.includes('@')) return;
+      if (state.adminAllowedEmails.includes(email)) {
+        showAdminToast(`${email} is already authorized.`);
+        input.value = '';
+        return;
+      }
+      await saveAllowedEmails([...state.adminAllowedEmails, email], `Added ${email} to Admin Portal.`);
+    });
+  }
+
+  document.querySelectorAll('[data-remove-admin-email]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const email = btn.getAttribute('data-remove-admin-email');
+      if (!confirm(`Revoke Admin Portal access for ${email}?`)) return;
+      const nextList = state.adminAllowedEmails.filter((e) => e !== email);
+      await saveAllowedEmails(nextList, `Removed ${email} from Admin Portal.`);
+    });
+  });
+
   const form = document.getElementById('admin-settings-form');
   if (form) {
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
+      const msgEl = document.getElementById('settings-saved-msg');
+      msgEl.style.color = '#166534';
+      msgEl.textContent = 'Saving...';
       const fd = new FormData(form);
       const payload = Object.fromEntries(fd.entries());
-      const res = await fetch('/api/admin/settings', {
+      const res = await adminFetch('/api/admin/settings', {
         method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${state.adminToken}`
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
       });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         await loadInitialData();
-        document.getElementById('settings-saved-msg').textContent = '✓ Settings saved!';
+        msgEl.textContent = '✓ Saved!';
+        showAdminToast('Contact settings saved.');
+      } else {
+        msgEl.style.color = '#b10000';
+        msgEl.textContent = data.error || 'Failed to save settings.';
+        showAdminToast(data.error || 'Failed to save settings.', true);
       }
     });
   }
@@ -2185,13 +4405,27 @@ function bindAdminSettingsEvents() {
   const regenBtn = document.getElementById('regen-pdf-btn');
   if (regenBtn) {
     regenBtn.addEventListener('click', async () => {
-      const res = await fetch('/api/admin/regenerate-pdf', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${state.adminToken}` }
-      });
+      const res = await adminFetch('/api/admin/regenerate-pdf', { method: 'POST' });
       if (res.ok) {
-        document.getElementById('pdf-regen-msg').textContent = '✓ Price Sheet PDF updated with latest rates!';
+        document.getElementById('pdf-regen-msg').textContent = '✓ Price Sheet synced with live rates!';
+        showAdminToast('Price Sheet synced with latest rates.');
       }
+    });
+  }
+
+  const expInv = document.getElementById('settings-export-inv-btn');
+  if (expInv) {
+    expInv.addEventListener('click', () => {
+      exportEquipmentCsv(state.equipment);
+      showAdminToast(`Exported ${state.equipment.length} units to CSV.`);
+    });
+  }
+
+  const expLeads = document.getElementById('settings-export-leads-btn');
+  if (expLeads) {
+    expLeads.addEventListener('click', () => {
+      exportLeadsCsv(state.adminLeads);
+      showAdminToast(`Exported ${state.adminLeads.length} leads to CSV.`);
     });
   }
 }
@@ -2200,6 +4434,40 @@ function bindAdminSettingsEvents() {
 // GLOBAL EVENT LISTENERS & INITIALIZATION
 // =========================================================
 document.addEventListener('DOMContentLoaded', async () => {
+  // Clean up any legacy sessionStorage auth items
+  try {
+    sessionStorage.removeItem('mer_admin_token');
+    sessionStorage.removeItem('mer_admin_user');
+  } catch {
+    // ignore
+  }
+
+  // CSP-compliant image error fallbacks (replaces inline onerror attributes)
+  document.addEventListener(
+    'error',
+    (e) => {
+      const img = e.target;
+      if (!img || img.tagName !== 'IMG') return;
+
+      const fallbackSrc = img.getAttribute('data-fallback-src');
+      if (fallbackSrc) {
+        img.removeAttribute('data-fallback-src');
+        img.src = fallbackSrc;
+        return;
+      }
+
+      if (img.hasAttribute('data-fallback-equipment')) {
+        if (img.src.includes('/v1/800x600/')) {
+          img.src = img.src.replace('/v1/800x600/', '/v1/300x225/');
+        } else {
+          img.removeAttribute('data-fallback-equipment');
+          img.src = '/images/categories/cta1.svg';
+        }
+      }
+    },
+    true
+  );
+
   // Mobile menu button
   const mobileBtn = document.getElementById('mobile-menu-toggle');
   const mainNav = document.getElementById('main-nav');
@@ -2223,8 +4491,22 @@ document.addEventListener('DOMContentLoaded', async () => {
   const eqClose = document.getElementById('admin-eq-modal-close');
   if (eqClose) eqClose.addEventListener('click', () => document.getElementById('admin-eq-modal').close());
 
-  // Intercept internal SPA links
+  // Intercept internal SPA links & track outbound phone / PDF clicks
   document.body.addEventListener('click', (e) => {
+    const telLink = e.target.closest('a[href^="tel:"]');
+    if (telLink) {
+      const href = telLink.getAttribute('href') || '';
+      const branchLabel = href.includes('6050320') ? 'Hermon (207.605.0320)' : 'Manchester (207.621.2160)';
+      trackAnalyticsEvent('phone_click', { label: branchLabel, useBeacon: true });
+      return;
+    }
+
+    const pdfLink = e.target.closest('a[href$=".pdf"], a[href*=".pdf?"]');
+    if (pdfLink) {
+      trackAnalyticsEvent('price_sheet_click', { label: 'Price Sheet PDF', useBeacon: true });
+      return;
+    }
+
     const link = e.target.closest('a[data-nav]');
     if (link) {
       e.preventDefault();
