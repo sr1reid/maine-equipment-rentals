@@ -116,7 +116,7 @@
           body: JSON.stringify({
             resource: step.resource,
             startPage: page,
-            maxPages: 6,
+            maxPages: 4,
             triggerType
           })
         });
@@ -1644,7 +1644,8 @@
           const res = await adminFetch('/api/admin/crm/test-connection', { method: 'POST' });
           const data = await res.json().catch(() => ({}));
           if (res.ok && data.ok) {
-            const msg = `✓ Read-only GET verified for ${data.subdomain}.ezrentout.com (${data.locationsFound || 0} location(s)${data.rateRemaining ? ` · ${data.rateRemaining} API calls remaining today` : ''}).`;
+            const detail = data.summaryText || `${data.customersFound || 0} customers`;
+            const msg = `✓ Read-only GET verified for ${data.subdomain}.ezrentout.com — ${detail}${data.rateRemaining ? ` · ${data.rateRemaining} API calls remaining` : ''}.`;
             if (outEl) {
               outEl.style.color = '#166534';
               outEl.textContent = msg;
