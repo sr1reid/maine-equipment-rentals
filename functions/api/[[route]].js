@@ -777,12 +777,15 @@ async function verifyGoogleIdToken(credential, expectedClientId) {
   try {
     res = await fetch(
       `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`,
-      { method: 'GET', redirect: 'error', signal: controller.signal }
+      { method: 'GET', redirect: 'manual', signal: controller.signal }
     );
   } catch {
     return { error: 'Could not reach Google authentication service. Please try again.' };
   } finally {
     clearTimeout(timer);
+  }
+  if (res.status >= 300 && res.status < 400) {
+    return { error: 'Unexpected redirect from Google authentication service.' };
   }
   if (!res.ok) {
     return { error: 'Invalid or expired Google sign-in token.' };
