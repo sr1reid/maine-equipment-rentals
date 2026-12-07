@@ -65,21 +65,103 @@
   }
 
   // =========================================================================
-  // CHUNKED READ-ONLY EZRENTOUT SYNC ORCHESTRATOR
+  // DATE RANGE HELPERS FOR EZRENTOUT SYNC CONTROL CENTER
   // =========================================================================
-  async function runChunkedEzrSync(ctx, { triggerType = 'manual', onProgress } = {}) {
+  function toLocalIsoDate(d) {
+    const dt = d instanceof Date ? d : new Date();
+    const y = dt.getFullYear();
+    const m = String(dt.getMonth() + 1).padStart(2, '0');
+    const day = String(dt.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+
+  function shiftDaysIso(baseIso, deltaDays) {
+    const parts = String(baseIso || '').split('-').map(Number);
+    const dt = parts.length === 3 ? new Date(parts[0], parts[1] - 1, parts[2]) : new Date();
+    dt.setDate(dt.getDate() + deltaDays);
+    return toLocalIsoDate(dt);
+  }
+
+  function computeSyncPresetDates(preset) {
+    const today = toLocalIsoDate(new Date());
+    if (preset === '7d') return { dateFrom: shiftDaysIso(today, -7), dateTo: today, label: 'Last 7 Days' };
+    if (preset === '30d') return { dateFrom: shiftDaysIso(today, -30), dateTo: today, label: 'Last 30 Days' };
+    if (preset === '90d') return { dateFrom: shiftDaysIso(today, -90), dateTo: today, label: 'Last 90 Days' };
+    if (preset === '180d') return { dateFrom: shiftDaysIso(today, -180), dateTo: today, label: 'Last 6 Months' };
+    if (preset === 'ytd') {
+      const y = new Date().getFullYear();
+      return { dateFrom: `${y}-01-01`, dateTo: today, label: `Year to Date (${y})` };
+    }
+    if (preset === '365d') return { dateFrom: shiftDaysIso(today, -365), dateTo: today, label: 'Last 12 Months' };
+    return { dateFrom: shiftDaysIso(today, -30), dateTo: today, label: 'Custom Range' };
+  }
+
+  function countDaysBetween(fromIso, toIso) {
+    if (!fromIso || !toIso) return 0;
+    const a = Date.parse(fromIso);
+    const b = Date.parse(toIso);
+    if (Number.isNaN(a) || Number.isNaN(b)) return 0;
+    return Math.abs(Math.round((b - a) / 86400000)) + 1;
+  }
+
+  // =========================================================================
+  // CHUNKED READ-ONLY EZRENTOUT SYNC ORCHESTRATOR (WITH DATE-RANGE SUPPORT)
+  // =========================================================================
+  async function runChunkedEzrSync(ctx, opts = {}) {
     const { adminFetch, state } = ctx;
-    const steps = [
-      { resource: 'locations', label: 'Locations & Yards' },
-      { resource: 'groups', label: 'Equipment Groups' },
-      { resource: 'members', label: 'Staff Reps' },
-      { resource: 'assets', label: 'Fixed Assets & Live Status' },
-      { resource: 'businesses', label: 'B2B Businesses' },
-      { resource: 'contacts', label: 'Business Contacts' },
-      { resource: 'customers', label: 'Individual Customers' },
-      { resource: 'orders', label: 'Rental Orders & Weekly History' },
-      { resource: 'services', label: 'Maintenance & Service Tickets' }
-    ];
+    const triggerType = opts.triggerType === 'auto_hourly' ? 'auto_hourly' : 'manual';
+    const onProgress = opts.onProgress;
+    const shouldStop = typeof opts.shouldStop === 'function' ? opts.shouldStop : () => false;
+
+    const dateFrom = String(opts.dateFrom || '').trim();
+    const dateTo = String(opts.dateTo || '').trim();
+    const includeOrders = opts.includeOrders !== false;
+    const includeAssets = opts.includeAssets !== false;
+    const includeAccounts = opts.includeAccounts !== false;
+    const includeRefs = opts.includeRefs !== false;
+    const applyFleetStatus =
+      opts.applyFleetStatus !== undefined ? Boolean(opts.applyFleetStatus) : state.adminCrmApplyFleet !== false;
+
+    const steps = [];
+    if (includeRefs) {
+      steps.push({ resource: 'locations', label: 'Locations & Yards', maxPagesPerChunk: 4 });
+      steps.push({ resource: 'groups', label: 'Equipment Groups', maxPagesPerChunk: 4 });
+      steps.push({ resource: 'members', label: 'Staff Reps', maxPagesPerChunk: 4 });
+    }
+    if (includeAssets) {
+      steps.push({ resource: 'assets', label: 'Live Fleet Assets (686+)', maxPagesPerChunk: 5 });
+    }
+    if (includeAccounts) {
+      steps.push({ resource: 'businesses', label: 'B2B Businesses', maxPagesPerChunk: 4 });
+      steps.push({ resource: 'contacts', label: 'Business Contacts', maxPagesPerChunk: 4 });
+      steps.push({ resource: 'customers', label: 'Individual Customers', maxPagesPerChunk: 4 });
+    }
+    if (includeOrders) {
+      steps.push({
+        resource: 'orders',
+        label: dateFrom || dateTo ? `Rental Orders (${dateFrom || '…'} → ${dateTo || 'Latest'})` : 'Rental Orders & History',
+        maxPagesPerChunk: dateFrom || dateTo ? 6 : 4
+      });
+    }
+    if (includeAssets) {
+      steps.push({ resource: 'services', label: 'Maintenance & Service Tickets', maxPagesPerChunk: 4 });
+    }
+
+    if (!steps.length) {
+      return { ok: false, error: 'Select at least one data section to sync from EZRentOut.', counts: {} };
+    }
+
+    const scopeParts = [];
+    if (includeOrders) scopeParts.push('Orders');
+    if (includeAssets) scopeParts.push('Fleet');
+    if (includeAccounts) scopeParts.push('Accounts');
+    if (includeRefs) scopeParts.push('Refs');
+    const syncScope =
+      includeOrders && !includeAssets && !includeAccounts && !includeRefs
+        ? 'Orders Only'
+        : includeOrders && includeAssets && includeAccounts && includeRefs
+          ? 'Full Sync'
+          : scopeParts.join(' + ');
 
     const counts = {
       locations: 0,
@@ -93,36 +175,98 @@
       services: 0
     };
     let rateLimitRemaining = '';
+    let totalPagesScanned = 0;
+    let totalOrdersSkipped = 0;
+    let oldestOrderDateSeen = '';
+    let stoppedEarly = false;
     const warnings = [];
 
     for (let i = 0; i < steps.length; i++) {
+      if (shouldStop()) {
+        stoppedEarly = true;
+        break;
+      }
       const step = steps[i];
       let page = 1;
       let done = false;
       let guard = 0;
+      const maxGuards = step.resource === 'orders' && (dateFrom || dateTo) ? 65 : 22;
 
-      while (!done && guard < 20) {
+      while (!done && guard < maxGuards) {
+        if (shouldStop()) {
+          stoppedEarly = true;
+          break;
+        }
         guard += 1;
+
         if (onProgress) {
+          const dateHint =
+            step.resource === 'orders' && oldestOrderDateSeen ? ` · reached ${oldestOrderDateSeen}` : '';
+          const matchHint =
+            step.resource === 'orders'
+              ? ` · ${counts.orders} matched`
+              : counts[step.resource]
+                ? ` · ${counts[step.resource]} synced`
+                : '';
           onProgress({
             stepIndex: i + 1,
             totalSteps: steps.length + 1,
-            label: `Pulling ${step.label} (page ${page}${counts[step.resource] ? ` · ${counts[step.resource]} synced` : ''})…`,
-            pct: Math.min(92, Math.round(((i + Math.min(0.85, guard * 0.12)) / (steps.length + 1)) * 100))
+            label: `Pulling ${step.label} (page ${page}${dateHint}${matchHint})…`,
+            pct: Math.min(92, Math.round(((i + Math.min(0.88, guard / Math.max(8, Math.min(maxGuards, 24)))) / (steps.length + 1)) * 100)),
+            pagesScanned: totalPagesScanned,
+            matchedOrders: counts.orders,
+            skippedOrders: totalOrdersSkipped,
+            oldestDateSeen: oldestOrderDateSeen,
+            rateRemaining: rateLimitRemaining,
+            dateFrom,
+            dateTo,
+            syncScope
           });
+        }
+
+        const payload = {
+          resource: step.resource,
+          startPage: page,
+          maxPages: step.maxPagesPerChunk || 4,
+          triggerType
+        };
+        if (step.resource === 'orders' && (dateFrom || dateTo)) {
+          if (dateFrom) payload.dateFrom = dateFrom;
+          if (dateTo) payload.dateTo = dateTo;
+          payload.maxOrderPages = 250;
         }
 
         const res = await adminFetch('/api/admin/crm/sync', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            resource: step.resource,
-            startPage: page,
-            maxPages: 4,
-            triggerType
-          })
+          body: JSON.stringify(payload)
         });
         const data = await res.json().catch(() => ({}));
+
+        // Handle EZRentOut 429 cleanly: brief wait or graceful finalize
+        if (res.status === 429 && data.retryAfter && Number(data.retryAfter) <= 10) {
+          const waitSec = Math.max(2, Math.min(10, Number(data.retryAfter)));
+          if (onProgress) {
+            onProgress({
+              stepIndex: i + 1,
+              totalSteps: steps.length + 1,
+              label: `EZRentOut rate limit pause (${waitSec}s) before resuming page ${page}…`,
+              pct: Math.min(92, Math.round(((i + 0.5) / (steps.length + 1)) * 100)),
+              pagesScanned: totalPagesScanned,
+              matchedOrders: counts.orders,
+              skippedOrders: totalOrdersSkipped,
+              oldestDateSeen: oldestOrderDateSeen,
+              rateRemaining: data.rateRemaining || rateLimitRemaining,
+              dateFrom,
+              dateTo,
+              syncScope
+            });
+          }
+          await new Promise((r) => setTimeout(r, waitSec * 1000));
+          guard -= 1;
+          continue;
+        }
+
         if (!res.ok || !data.ok) {
           return {
             ok: false,
@@ -132,6 +276,11 @@
         }
 
         counts[step.resource] = (counts[step.resource] || 0) + (Number(data.syncedCount) || 0);
+        totalPagesScanned += Number(data.pagesFetched) || 1;
+        totalOrdersSkipped += (Number(data.skippedNewer) || 0) + (Number(data.skippedOlder) || 0);
+        if (data.oldestDateSeen && (!oldestOrderDateSeen || data.oldestDateSeen < oldestOrderDateSeen)) {
+          oldestOrderDateSeen = data.oldestDateSeen;
+        }
         if (data.rateRemaining) rateLimitRemaining = data.rateRemaining;
         if (data.warning) warnings.push(data.warning);
 
@@ -141,14 +290,25 @@
           page = data.nextPage;
         }
       }
+      if (stoppedEarly) break;
     }
 
     if (onProgress) {
       onProgress({
         stepIndex: steps.length + 1,
         totalSteps: steps.length + 1,
-        label: 'Reconciling customer lifetime value, tiers & live fleet status…',
-        pct: 95
+        label: stoppedEarly
+          ? 'Stopped early — finalizing & reconciling pulled orders into Analytics & CRM…'
+          : 'Reconciling customer lifetime value, tiers, unit types & live fleet status…',
+        pct: 95,
+        pagesScanned: totalPagesScanned,
+        matchedOrders: counts.orders,
+        skippedOrders: totalOrdersSkipped,
+        oldestDateSeen: oldestOrderDateSeen,
+        rateRemaining: rateLimitRemaining,
+        dateFrom,
+        dateTo,
+        syncScope
       });
     }
 
@@ -158,9 +318,13 @@
       body: JSON.stringify({
         resource: 'finalize',
         triggerType,
-        applyFleetStatus: state.adminCrmApplyFleet !== false,
+        applyFleetStatus,
         rateLimitRemaining,
-        counts
+        counts,
+        dateFrom,
+        dateTo,
+        syncScope,
+        stoppedEarly
       })
     });
     const finData = await finRes.json().catch(() => ({}));
@@ -178,6 +342,12 @@
       fleetUpdatedCount: finData.fleetUpdatedCount || 0,
       finishedAt: finData.finishedAt,
       rateLimitRemaining,
+      totalPagesScanned,
+      oldestOrderDateSeen,
+      stoppedEarly,
+      dateFrom,
+      dateTo,
+      syncScope,
       warnings
     };
   }
@@ -237,9 +407,10 @@
             </div>
           </div>
           <div class="admin-btn-group">
+            <button type="button" class="admin-btn admin-btn--sm" data-crm-subtab="sync">📅 Date-Range Sync</button>
             <button type="button" class="admin-btn admin-btn--sm" id="crm-test-conn-btn">Test Connection</button>
             <button type="button" class="admin-btn admin-btn--primary admin-btn--sm" id="crm-sync-now-btn" ${syncProgress ? 'disabled' : ''}>
-              ${syncProgress ? 'Syncing…' : '↻ Sync Now from EZRentOut'}
+              ${syncProgress ? 'Syncing…' : '↻ Quick Sync (30d)'}
             </button>
           </div>
         </div>
@@ -268,11 +439,29 @@
         <div class="crm-sync-progress">
           <div class="crm-sync-progress-head">
             <strong>${escapeHtml(syncProgress.label || 'Syncing from EZRentOut…')}</strong>
-            <span>${syncProgress.pct || 0}%</span>
+            <div style="display:flex;align-items:center;gap:10px;">
+              <span>${syncProgress.pct || 0}%</span>
+              <button type="button" class="admin-btn admin-btn--sm" id="crm-stop-sync-btn" ${state.adminCrmSyncCancelRequested ? 'disabled' : ''}>
+                ${state.adminCrmSyncCancelRequested ? 'Stopping…' : '⏹ Stop & Finalize'}
+              </button>
+            </div>
           </div>
           <div class="crm-sync-progress-track">
             <div class="crm-sync-progress-fill" style="width:${syncProgress.pct || 5}%;"></div>
           </div>
+          ${
+            syncProgress.pagesScanned || syncProgress.oldestDateSeen || syncProgress.matchedOrders
+              ? `
+                <div class="crm-sync-telemetry-row">
+                  <span>Pages scanned: <strong>${syncProgress.pagesScanned || 0}</strong></span>
+                  <span>Orders matched: <strong>${syncProgress.matchedOrders || 0}</strong></span>
+                  ${syncProgress.skippedOrders ? `<span>Outside range: <strong>${syncProgress.skippedOrders}</strong></span>` : ''}
+                  ${syncProgress.oldestDateSeen ? `<span>Reached date: <strong>${escapeHtml(syncProgress.oldestDateSeen)}</strong></span>` : ''}
+                  ${syncProgress.rateRemaining ? `<span>API quota left: <strong>${escapeHtml(syncProgress.rateRemaining)}</strong></span>` : ''}
+                </div>
+              `
+              : ''
+          }
         </div>
       `
       : '';
@@ -918,11 +1107,47 @@
   }
 
   // -------------------------------------------------------------------------
-  // SUB-VIEW 5: EZRENTOUT CONNECTION & SYNC AUDIT
+  // SUB-VIEW 5: EZRENTOUT DATE-RANGE SYNC CONTROL CENTER & AUDIT
   // -------------------------------------------------------------------------
   function renderSyncSetupSubView(ctx, ezr, crm, locations, members, syncLogs) {
     const { state, escapeHtml } = ctx;
     const applyFleet = state.adminCrmApplyFleet !== false;
+    const isSyncing = Boolean(state.adminCrmSyncProgress);
+
+    // Ensure date range defaults are initialized
+    const preset = state.adminCrmSyncPreset || '30d';
+    const defaultDates = computeSyncPresetDates(preset === 'custom' ? '30d' : preset);
+    const dateFrom = state.adminCrmSyncFrom || defaultDates.dateFrom;
+    const dateTo = state.adminCrmSyncTo || defaultDates.dateTo;
+    const daySpan = countDaysBetween(dateFrom, dateTo);
+
+    const incOrders = state.adminCrmSyncIncludeOrders !== false;
+    const incAssets = state.adminCrmSyncIncludeAssets !== false;
+    const incAccounts = state.adminCrmSyncIncludeAccounts !== false;
+    const incRefs = state.adminCrmSyncIncludeRefs !== false;
+    const isOrdersOnly = incOrders && !incAssets && !incAccounts && !incRefs;
+    const isFullScope = incOrders && incAssets && incAccounts && incRefs;
+
+    const cov = crm.orderCoverage || {
+      totalOrders: (crm.orders || []).length,
+      totalItems: 0,
+      totalAssets: (crm.assets || []).length,
+      totalAccounts: (crm.accounts || []).length,
+      minDate: '',
+      maxRecentDate: '',
+      maxDate: ''
+    };
+    const lastLog = syncLogs[0] || null;
+
+    const presets = [
+      { key: '7d', label: 'Last 7 Days', hint: 'Fast' },
+      { key: '30d', label: 'Last 30 Days', hint: 'Default' },
+      { key: '90d', label: 'Last 90 Days', hint: 'Quarter' },
+      { key: '180d', label: 'Last 6 Months', hint: 'Seasonal' },
+      { key: 'ytd', label: `YTD (${new Date().getFullYear()})`, hint: 'Year to Date' },
+      { key: '365d', label: 'Last 12 Months', hint: 'Full Year' },
+      { key: 'custom', label: 'Custom Range', hint: 'Pick dates' }
+    ];
 
     const logsHtml = syncLogs.length
       ? syncLogs
@@ -932,10 +1157,10 @@
               <td style="white-space:nowrap;">${escapeHtml(fmtRelTime(l.finished_at || l.started_at))}</td>
               <td><span class="admin-cat-chip">${escapeHtml(l.trigger_type === 'auto_hourly' ? 'Auto (1h)' : 'Manual')}</span></td>
               <td><span class="analytics-live-badge">${escapeHtml(l.status)}</span></td>
-              <td>${l.businesses_count || 0} biz · ${l.customers_count || 0} cust · ${l.contacts_count || 0} contacts</td>
-              <td>${l.orders_count || 0} orders · ${l.assets_count || 0} assets</td>
-              <td>${l.fleet_updated_count || 0} fleet statuses</td>
-              <td>${escapeHtml(l.rate_limit_remaining || '—')}</td>
+              <td style="font-size:12.5px;color:#334155;max-width:340px;">${escapeHtml(l.message || 'Standard read-only sync')}</td>
+              <td style="white-space:nowrap;"><strong>${l.orders_count || 0}</strong> ord · ${l.assets_count || 0} assets</td>
+              <td style="white-space:nowrap;">${(l.businesses_count || 0) + (l.customers_count || 0) + (l.contacts_count || 0)} accts</td>
+              <td style="white-space:nowrap;">${escapeHtml(l.rate_limit_remaining || '—')}</td>
             </tr>
           `
           )
@@ -943,11 +1168,205 @@
       : `<tr><td colspan="7" style="text-align:center;padding:24px;color:#64748b;">No sync runs completed yet.</td></tr>`;
 
     return `
+      <!-- LIVE LOCAL DATABASE COVERAGE STRIP -->
+      <div class="sync-coverage-strip">
+        <div class="sync-cov-card">
+          <span class="sync-cov-label">Synced Rental Orders</span>
+          <strong class="sync-cov-val">${cov.totalOrders.toLocaleString('en-US')}</strong>
+          <span class="sync-cov-sub">${cov.totalItems.toLocaleString('en-US')} unit line items indexed</span>
+        </div>
+        <div class="sync-cov-card sync-cov-card--highlight">
+          <span class="sync-cov-label">Current Order Date Coverage</span>
+          <strong class="sync-cov-val sync-cov-val--date">${
+            cov.minDate
+              ? `${escapeHtml(cov.minDate)} → ${escapeHtml(cov.maxRecentDate || cov.maxDate)}`
+              : 'No orders yet'
+          }</strong>
+          <span class="sync-cov-sub">${
+            cov.minDate
+              ? 'Additive sync — pulling older ranges merges without deleting existing history'
+              : 'Choose a date range below to pull your first batch'
+          }</span>
+        </div>
+        <div class="sync-cov-card">
+          <span class="sync-cov-label">Live EZRentOut Fleet &amp; CRM</span>
+          <strong class="sync-cov-val">${cov.totalAssets.toLocaleString('en-US')} <small>assets</small></strong>
+          <span class="sync-cov-sub">${cov.totalAccounts.toLocaleString('en-US')} accounts · ${locations.length} yards · ${members.length} reps</span>
+        </div>
+        <div class="sync-cov-card">
+          <span class="sync-cov-label">Sync Health &amp; API Quota</span>
+          <strong class="sync-cov-val">${escapeHtml(fmtRelTime(crm.lastSyncAt))}</strong>
+          <span class="sync-cov-sub">${
+            lastLog && lastLog.rate_limit_remaining
+              ? `Quota left: ${escapeHtml(lastLog.rate_limit_remaining)} · Auto-sync 1h`
+              : 'Strictly Read-Only GET · Auto-sync 1h'
+          }</span>
+        </div>
+      </div>
+
+      <!-- PRIMARY DATE-RANGE SYNC CONTROL CENTER -->
+      <section class="admin-card sync-studio-card">
+        <div class="analytics-card-head">
+          <div>
+            <div class="analytics-title-inline">
+              <h3>Date-Range Sync Control Center</h3>
+              <span class="crm-readonly-pill">Read-Only GET Only</span>
+            </div>
+            <p class="analytics-card-sub">
+              Pull EZRentOut rental orders for any specific timeframe — past weeks, seasonal quarters, YTD, or custom dates — and choose exactly which datasets to refresh.
+            </p>
+          </div>
+          <div class="admin-btn-group">
+            <button type="button" class="admin-btn admin-btn--sm ${isOrdersOnly ? 'admin-btn--dark' : ''}" id="sync-mode-orders-only">⚡ Orders Only (Fast)</button>
+            <button type="button" class="admin-btn admin-btn--sm ${isFullScope ? 'admin-btn--dark' : ''}" id="sync-mode-full">🔄 Full Refresh</button>
+          </div>
+        </div>
+
+        <div class="admin-card-body">
+          <!-- Step 1: Quick Date Presets -->
+          <div class="sync-section-block">
+            <div class="sync-step-label">1. Select Order Date Range</div>
+            <div class="sync-preset-grid" role="group" aria-label="Date range presets">
+              ${presets
+                .map(
+                  (p) => `
+                  <button
+                    type="button"
+                    class="sync-preset-btn ${preset === p.key ? 'active' : ''}"
+                    data-sync-preset="${p.key}"
+                    ${isSyncing ? 'disabled' : ''}
+                  >
+                    <strong>${escapeHtml(p.label)}</strong>
+                    <span>${escapeHtml(p.hint)}</span>
+                  </button>
+                `
+                )
+                .join('')}
+            </div>
+
+            <div class="sync-date-inputs-row">
+              <div class="sync-date-field">
+                <label for="sync-date-from">From Date (Start)</label>
+                <input type="date" id="sync-date-from" class="ds-input" value="${escapeHtml(dateFrom)}" ${isSyncing ? 'disabled' : ''} />
+              </div>
+              <div class="sync-date-arrow" aria-hidden="true">→</div>
+              <div class="sync-date-field">
+                <label for="sync-date-to">To Date (End)</label>
+                <input type="date" id="sync-date-to" class="ds-input" value="${escapeHtml(dateTo)}" ${isSyncing ? 'disabled' : ''} />
+              </div>
+              <div class="sync-range-summary">
+                <div class="sync-range-badge">${daySpan > 0 ? `${daySpan.toLocaleString('en-US')} day${daySpan === 1 ? '' : 's'}` : 'All dates'}</div>
+                <div class="sync-range-note">
+                  Matches orders by rental start date. Automatically stops scanning once older than <strong>${escapeHtml(dateFrom)}</strong>, saving time &amp; API quota.
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Step 2: Select Datasets to Sync -->
+          <div class="sync-section-block">
+            <div class="sync-step-label">2. Choose Data to Sync</div>
+            <div class="sync-scope-grid">
+              <label class="sync-scope-tile ${incOrders ? 'is-checked' : ''}">
+                <input type="checkbox" id="sync-inc-orders" ${incOrders ? 'checked' : ''} ${isSyncing ? 'disabled' : ''} />
+                <div>
+                  <strong>Rental Orders &amp; Unit Revenue</strong>
+                  <span>Filtered to ${escapeHtml(dateFrom)} → ${escapeHtml(dateTo)} (additive merge)</span>
+                </div>
+              </label>
+
+              <label class="sync-scope-tile ${incAssets ? 'is-checked' : ''}">
+                <input type="checkbox" id="sync-inc-assets" ${incAssets ? 'checked' : ''} ${isSyncing ? 'disabled' : ''} />
+                <div>
+                  <strong>Live Fleet Assets &amp; Maintenance</strong>
+                  <span>Refreshes On Rent / Available / Maintenance across all ${cov.totalAssets || 686} assets</span>
+                </div>
+              </label>
+
+              <label class="sync-scope-tile ${incAccounts ? 'is-checked' : ''}">
+                <input type="checkbox" id="sync-inc-accounts" ${incAccounts ? 'checked' : ''} ${isSyncing ? 'disabled' : ''} />
+                <div>
+                  <strong>Customers, Businesses &amp; Contacts</strong>
+                  <span>Updates CRM directory, tax-exempt flags &amp; contact details</span>
+                </div>
+              </label>
+
+              <label class="sync-scope-tile ${incRefs ? 'is-checked' : ''}">
+                <input type="checkbox" id="sync-inc-refs" ${incRefs ? 'checked' : ''} ${isSyncing ? 'disabled' : ''} />
+                <div>
+                  <strong>Staff Reps, Yards &amp; Groups</strong>
+                  <span>Syncs staff rep IDs, Manchester/Hermon yards &amp; asset groups</span>
+                </div>
+              </label>
+            </div>
+
+            <div class="admin-checkbox-row" style="margin-top:12px;">
+              <label>
+                <input type="checkbox" id="crm-apply-fleet-toggle" ${applyFleet ? 'checked' : ''} ${isSyncing ? 'disabled' : ''} />
+                Automatically update Available / On Rent / Maintenance status on matched website catalog units during sync
+              </label>
+            </div>
+          </div>
+
+          <!-- Step 3: Execute Bar -->
+          <div class="sync-action-bar">
+            <div class="sync-action-summary">
+              Ready to pull:
+              <strong>${
+                incOrders
+                  ? `Orders (${escapeHtml(dateFrom)} → ${escapeHtml(dateTo)})`
+                  : 'No orders'
+              }${incAssets ? ' + Live Fleet' : ''}${incAccounts ? ' + Accounts' : ''}${incRefs ? ' + Staff/Groups' : ''}</strong>
+            </div>
+            <div class="admin-btn-group">
+              <button type="button" class="admin-btn admin-btn--dark" id="crm-test-conn-btn-2">Test Read-Only Connection</button>
+              <button
+                type="button"
+                class="admin-btn admin-btn--primary"
+                id="crm-run-daterange-sync-btn"
+                ${!ezr.configured || isSyncing ? 'disabled' : ''}
+              >
+                ${isSyncing ? 'Syncing in Progress…' : `↻ Sync ${escapeHtml(dateFrom)} → ${escapeHtml(dateTo)}`}
+              </button>
+            </div>
+          </div>
+          <div id="crm-conn-test-result" style="margin-top:10px;font-size:13px;"></div>
+        </div>
+      </section>
+
+      <!-- SYNC HISTORY AUDIT TABLE -->
+      <section class="admin-card">
+        <div class="analytics-card-head analytics-card-head--compact">
+          <div>
+            <h3>EZRentOut Sync History</h3>
+            <p class="analytics-card-sub">Audit log of manual date-range syncs and hourly automatic refreshes</p>
+          </div>
+          <span style="font-size:12.5px;color:#475569;">Last sync: <strong>${escapeHtml(fmtRelTime(crm.lastSyncAt))}</strong></span>
+        </div>
+        <div class="admin-table-wrap">
+          <table class="admin-table">
+            <thead>
+              <tr>
+                <th>Completed</th>
+                <th>Trigger</th>
+                <th>Status</th>
+                <th>Date Range &amp; Scope</th>
+                <th>Orders &amp; Assets</th>
+                <th>Accounts</th>
+                <th>Quota Left</th>
+              </tr>
+            </thead>
+            <tbody>${logsHtml}</tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- CONNECTION SECRETS & READ-ONLY SECURITY DETAILS -->
       <div class="analytics-grid-2">
         <section class="admin-card">
           <div class="admin-card-head">
             <h3>Cloudflare Pages Secret Configuration</h3>
-            <span class="crm-readonly-pill">Read-Only GET Only</span>
+            <span class="crm-readonly-pill">Encrypted Secrets</span>
           </div>
           <div class="admin-card-body">
             <div class="crm-secret-status-grid">
@@ -964,27 +1383,14 @@
                 </strong>
               </div>
             </div>
-
-            <ol class="crm-setup-steps">
-              <li>In <strong>EZRentOut</strong> (as Account Owner), go to <strong>Settings → Add Ons / API Integration</strong>, enable the API, and copy your <strong>Company Access Token</strong>.</li>
-              <li>Open <strong>Cloudflare Dashboard → Workers &amp; Pages → maine-equipment-rentals → Settings → Variables and Secrets</strong>.</li>
-              <li>Add variable <code>EZRENTOUT_SUBDOMAIN</code> (Text) set to your EZRentOut subdomain (just the prefix before <code>.ezrentout.com</code>).</li>
-              <li>Add variable <code>EZRENTOUT_API_TOKEN</code> (<strong>Encrypt / Secret</strong>) set to your EZRentOut Company Access Token.</li>
-              <li>Click <strong>Save and Deploy</strong> (or trigger a redeploy), then click <strong>Test Read-Only Connection</strong> below.</li>
-            </ol>
-
-            <div class="admin-checkbox-row" style="margin-top:14px;">
-              <label>
-                <input type="checkbox" id="crm-apply-fleet-toggle" ${applyFleet ? 'checked' : ''} />
-                Automatically update Available / On Rent / Maintenance status on matched website fleet units during sync
-              </label>
-            </div>
-
-            <div class="admin-btn-group">
-              <button type="button" class="admin-btn admin-btn--dark" id="crm-test-conn-btn-2">Test Read-Only Connection</button>
-              <button type="button" class="admin-btn admin-btn--primary" id="crm-sync-now-btn-2" ${!ezr.configured || state.adminCrmSyncProgress ? 'disabled' : ''}>↻ Run Full EZRentOut Sync Now</button>
-            </div>
-            <div id="crm-conn-test-result" style="margin-top:12px;font-size:13px;"></div>
+            <details class="analytics-collapsible" style="margin-top:10px;">
+              <summary>View Cloudflare Secret Setup Instructions</summary>
+              <ol class="crm-setup-steps">
+                <li>In <strong>EZRentOut</strong> (Account Owner), go to <strong>Settings → Add Ons / API Integration</strong> and copy your <strong>Company Access Token</strong>.</li>
+                <li>Open <strong>Cloudflare Dashboard → Workers &amp; Pages → maine-equipment-rentals → Settings → Variables and Secrets</strong>.</li>
+                <li>Set <code>EZRENTOUT_SUBDOMAIN</code> (Text) and <code>EZRENTOUT_API_TOKEN</code> (<strong>Encrypt / Secret</strong>), then Save and Deploy.</li>
+              </ol>
+            </details>
           </div>
         </section>
 
@@ -993,66 +1399,26 @@
             <h3>Read-Only Security Guarantee &amp; Synced Refs</h3>
           </div>
           <div class="admin-card-body">
-            <p style="margin-top:0;font-size:13.5px;color:#334155;line-height:1.55;">
-              This integration is architected as a <strong>100% read-only pull</strong> from EZRentOut. Outbound requests hardcode HTTP <code>GET</code> across only these endpoints:
+            <p style="margin-top:0;font-size:13px;color:#334155;line-height:1.5;">
+              100% <strong>read-only HTTP GET</strong> pull pinned strictly to <code>${escapeHtml(ezr.subdomain || '<subdomain>')}.ezrentout.com</code> (redirects blocked). CRM notes, tasks, deals, and custom tags live exclusively in your private Cloudflare D1 database.
             </p>
-            <div class="crm-endpoints-grid">
-              <code>GET /locations.api</code>
-              <code>GET /members.api</code>
-              <code>GET /businesses.api</code>
-              <code>GET /contacts.api</code>
-              <code>GET /customers.api</code>
-              <code>GET /baskets.api</code>
-              <code>GET /assets.api</code>
-              <code>GET /services.api</code>
-            </div>
-            <p style="font-size:12.5px;color:#64748b;margin:12px 0 14px;">
-              All CRM notes, call logs, tasks, pipeline deals, and custom tags are stored exclusively in your private Cloudflare D1 database and are <strong>never sent back to EZRentOut</strong>. Auto-refresh checks for new EZRentOut data every <strong>1 hour</strong> while the Admin Portal is in use.
-            </p>
-
             <div class="crm-refs-split">
               <div>
-                <h4 class="crm-mini-heading">Synced EZRentOut Locations (${locations.length})</h4>
+                <h4 class="crm-mini-heading">Synced Yards (${locations.length})</h4>
                 <div class="crm-mini-chips">
-                  ${locations.length ? locations.map((l) => `<span class="analytics-mini-pill">${escapeHtml(l.name)}${l.city ? ` (${escapeHtml(l.city)})` : ''}</span>`).join('') : '<span class="admin-unit-sub">Populates on first sync</span>'}
+                  ${locations.length ? locations.map((l) => `<span class="analytics-mini-pill">${escapeHtml(l.name)}${l.city ? ` (${escapeHtml(l.city)})` : ''}</span>`).join('') : '<span class="admin-unit-sub">Populates on sync</span>'}
                 </div>
               </div>
               <div>
-                <h4 class="crm-mini-heading">Synced EZRentOut Staff Reps (${members.length})</h4>
+                <h4 class="crm-mini-heading">Synced Staff Reps (${members.length})</h4>
                 <div class="crm-mini-chips">
-                  ${members.length ? members.slice(0, 12).map((m) => `<span class="analytics-mini-pill">${escapeHtml(m.name)}</span>`).join('') : '<span class="admin-unit-sub">Populates on first sync</span>'}
+                  ${members.length ? members.slice(0, 12).map((m) => `<span class="analytics-mini-pill">${escapeHtml(m.name)}</span>`).join('') : '<span class="admin-unit-sub">Populates on sync</span>'}
                 </div>
               </div>
             </div>
           </div>
         </section>
       </div>
-
-      <section class="admin-card">
-        <div class="analytics-card-head analytics-card-head--compact">
-          <div>
-            <h3>EZRentOut Sync History</h3>
-            <p class="analytics-card-sub">Most recent manual and hourly automatic pulls</p>
-          </div>
-          <span style="font-size:12.5px;color:#475569;">Last sync: <strong>${escapeHtml(fmtRelTime(crm.lastSyncAt))}</strong></span>
-        </div>
-        <div class="admin-table-wrap">
-          <table class="admin-table">
-            <thead>
-              <tr>
-                <th>Completed</th>
-                <th>Trigger</th>
-                <th>Status</th>
-                <th>Accounts Pulled</th>
-                <th>Orders &amp; Assets</th>
-                <th>Fleet Matched</th>
-                <th>API Quota Left</th>
-              </tr>
-            </thead>
-            <tbody>${logsHtml}</tbody>
-          </table>
-        </div>
-      </section>
     `;
   }
 
@@ -1626,13 +1992,129 @@
     const newTaskBtn = document.getElementById('crm-new-task-btn');
     if (newTaskBtn) newTaskBtn.addEventListener('click', () => openNewTaskModal(ctx));
 
-    // Sync & Connection Test buttons
-    ['crm-sync-now-btn', 'crm-sync-now-btn-2'].forEach((id) => {
-      const btn = document.getElementById(id);
-      if (btn && triggerSync) {
-        btn.addEventListener('click', () => triggerSync('manual'));
-      }
+    // Quick Sync (Last 30 Days) in top connection bar
+    const quickSyncBtn = document.getElementById('crm-sync-now-btn');
+    if (quickSyncBtn && triggerSync) {
+      quickSyncBtn.addEventListener('click', () => {
+        const d30 = computeSyncPresetDates('30d');
+        triggerSync('manual', {
+          dateFrom: d30.dateFrom,
+          dateTo: d30.dateTo,
+          includeOrders: true,
+          includeAssets: true,
+          includeAccounts: true,
+          includeRefs: true,
+          applyFleetStatus: state.adminCrmApplyFleet !== false
+        });
+      });
+    }
+
+    // Stop & Finalize button during active sync
+    const stopSyncBtn = document.getElementById('crm-stop-sync-btn');
+    if (stopSyncBtn) {
+      stopSyncBtn.addEventListener('click', () => {
+        state.adminCrmSyncCancelRequested = true;
+        stopSyncBtn.disabled = true;
+        stopSyncBtn.textContent = 'Stopping…';
+        showToast('Stopping scan cleanly and finalizing pulled orders…');
+      });
+    }
+
+    // Date-Range Sync Control Center controls
+    document.querySelectorAll('[data-sync-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = btn.getAttribute('data-sync-preset');
+        state.adminCrmSyncPreset = key;
+        if (key !== 'custom') {
+          const d = computeSyncPresetDates(key);
+          state.adminCrmSyncFrom = d.dateFrom;
+          state.adminCrmSyncTo = d.dateTo;
+        }
+        rerender();
+      });
     });
+
+    const dateFromEl = document.getElementById('sync-date-from');
+    if (dateFromEl) {
+      dateFromEl.addEventListener('change', (e) => {
+        state.adminCrmSyncFrom = e.target.value;
+        state.adminCrmSyncPreset = 'custom';
+        rerender();
+      });
+    }
+    const dateToEl = document.getElementById('sync-date-to');
+    if (dateToEl) {
+      dateToEl.addEventListener('change', (e) => {
+        state.adminCrmSyncTo = e.target.value;
+        state.adminCrmSyncPreset = 'custom';
+        rerender();
+      });
+    }
+
+    const modeOrdersOnlyBtn = document.getElementById('sync-mode-orders-only');
+    if (modeOrdersOnlyBtn) {
+      modeOrdersOnlyBtn.addEventListener('click', () => {
+        state.adminCrmSyncIncludeOrders = true;
+        state.adminCrmSyncIncludeAssets = false;
+        state.adminCrmSyncIncludeAccounts = false;
+        state.adminCrmSyncIncludeRefs = false;
+        rerender();
+      });
+    }
+    const modeFullBtn = document.getElementById('sync-mode-full');
+    if (modeFullBtn) {
+      modeFullBtn.addEventListener('click', () => {
+        state.adminCrmSyncIncludeOrders = true;
+        state.adminCrmSyncIncludeAssets = true;
+        state.adminCrmSyncIncludeAccounts = true;
+        state.adminCrmSyncIncludeRefs = true;
+        rerender();
+      });
+    }
+
+    const bindSyncToggle = (elId, stateKey) => {
+      const el = document.getElementById(elId);
+      if (el) {
+        el.addEventListener('change', (e) => {
+          state[stateKey] = e.target.checked;
+          rerender();
+        });
+      }
+    };
+    bindSyncToggle('sync-inc-orders', 'adminCrmSyncIncludeOrders');
+    bindSyncToggle('sync-inc-assets', 'adminCrmSyncIncludeAssets');
+    bindSyncToggle('sync-inc-accounts', 'adminCrmSyncIncludeAccounts');
+    bindSyncToggle('sync-inc-refs', 'adminCrmSyncIncludeRefs');
+
+    const runDateRangeBtn = document.getElementById('crm-run-daterange-sync-btn');
+    if (runDateRangeBtn && triggerSync) {
+      runDateRangeBtn.addEventListener('click', () => {
+        const defaultDates = computeSyncPresetDates(state.adminCrmSyncPreset || '30d');
+        const dateFrom = (document.getElementById('sync-date-from')?.value || state.adminCrmSyncFrom || defaultDates.dateFrom).trim();
+        const dateTo = (document.getElementById('sync-date-to')?.value || state.adminCrmSyncTo || defaultDates.dateTo).trim();
+        if (dateFrom && dateTo && dateFrom > dateTo) {
+          showToast('Start date must be on or before End date.', true);
+          return;
+        }
+        const incOrders = state.adminCrmSyncIncludeOrders !== false;
+        const incAssets = state.adminCrmSyncIncludeAssets !== false;
+        const incAccounts = state.adminCrmSyncIncludeAccounts !== false;
+        const incRefs = state.adminCrmSyncIncludeRefs !== false;
+        if (!incOrders && !incAssets && !incAccounts && !incRefs) {
+          showToast('Select at least one dataset to sync.', true);
+          return;
+        }
+        triggerSync('manual', {
+          dateFrom,
+          dateTo,
+          includeOrders: incOrders,
+          includeAssets: incAssets,
+          includeAccounts: incAccounts,
+          includeRefs: incRefs,
+          applyFleetStatus: state.adminCrmApplyFleet !== false
+        });
+      });
+    }
 
     ['crm-test-conn-btn', 'crm-test-conn-btn-2'].forEach((id) => {
       const btn = document.getElementById(id);
@@ -1970,6 +2452,7 @@
     renderCrmTab,
     bindCrmEvents,
     runChunkedEzrSync,
+    computeSyncPresetDates,
     openDealModal
   };
 })();

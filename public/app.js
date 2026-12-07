@@ -125,6 +125,14 @@ const state = {
   adminCrmOrderStatus: '',
   adminCrmSelectedAccountId: null,
   adminCrmApplyFleet: true,
+  adminCrmSyncPreset: '30d',
+  adminCrmSyncFrom: '',
+  adminCrmSyncTo: '',
+  adminCrmSyncIncludeOrders: true,
+  adminCrmSyncIncludeAssets: true,
+  adminCrmSyncIncludeAccounts: true,
+  adminCrmSyncIncludeRefs: true,
+  adminCrmSyncCancelRequested: false,
   adminCrmSyncing: false,
   adminCrmSyncProgress: null
 };
@@ -2393,7 +2401,7 @@ function stopCrmHourlyTimer() {
   }
 }
 
-async function triggerCrmEzrSync(root, triggerType = 'manual') {
+async function triggerCrmEzrSync(root, triggerType = 'manual', customOpts = null) {
   if (state.adminCrmSyncing || !window.MERAdminCRM) return;
   if (!state.adminCrm || !state.adminCrm.ezrConfig || !state.adminCrm.ezrConfig.configured) {
     if (triggerType === 'manual') {
@@ -2414,15 +2422,39 @@ async function triggerCrmEzrSync(root, triggerType = 'manual') {
     }
   };
 
+  let syncOpts = customOpts ? { ...customOpts } : {};
+  if (!customOpts && window.MERAdminCRM.computeSyncPresetDates) {
+    // Auto-hourly refresh pulls last 14 days of orders + live fleet status quickly; manual default pulls 30d
+    const preset = triggerType === 'auto_hourly' ? '7d' : '30d';
+    const d = window.MERAdminCRM.computeSyncPresetDates(preset);
+    syncOpts = {
+      dateFrom: d.dateFrom,
+      dateTo: d.dateTo,
+      includeOrders: true,
+      includeAssets: true,
+      includeAccounts: triggerType !== 'auto_hourly',
+      includeRefs: triggerType !== 'auto_hourly',
+      applyFleetStatus: state.adminCrmApplyFleet !== false
+    };
+  }
+
+  state.adminCrmSyncCancelRequested = false;
   state.adminCrmSyncing = true;
-  state.adminCrmSyncProgress = { label: 'Connecting read-only to EZRentOut…', pct: 4 };
+  state.adminCrmSyncProgress = {
+    label: syncOpts.dateFrom
+      ? `Connecting read-only to EZRentOut (${syncOpts.dateFrom} → ${syncOpts.dateTo || 'Latest'})…`
+      : 'Connecting read-only to EZRentOut…',
+    pct: 4
+  };
   rerenderActiveSyncTab();
 
   try {
     const result = await window.MERAdminCRM.runChunkedEzrSync(
       { adminFetch, state },
       {
+        ...syncOpts,
         triggerType,
+        shouldStop: () => Boolean(state.adminCrmSyncCancelRequested),
         onProgress: (prog) => {
           state.adminCrmSyncProgress = prog;
           rerenderActiveSyncTab();
@@ -2432,6 +2464,7 @@ async function triggerCrmEzrSync(root, triggerType = 'manual') {
 
     state.adminCrmSyncProgress = null;
     state.adminCrmSyncing = false;
+    state.adminCrmSyncCancelRequested = false;
 
     if (result && result.ok) {
       await Promise.all([refreshAdminCrm(), refreshAdminAnalytics(), loadInitialData()]);
@@ -2440,8 +2473,9 @@ async function triggerCrmEzrSync(root, triggerType = 'manual') {
         (result.counts.businesses || 0) +
         (result.counts.customers || 0) +
         (result.counts.contacts || 0);
+      const rangeSuffix = result.dateFrom ? ` (${result.dateFrom} → ${result.dateTo || 'Latest'})` : '';
       showAdminToast(
-        `EZRentOut sync complete: ${totalPulled} accounts, ${result.counts.orders || 0} orders, ${result.counts.assets || 0} assets.`
+        `EZRentOut sync complete${rangeSuffix}: ${result.counts.orders || 0} orders${result.counts.assets ? `, ${result.counts.assets} assets` : ''}${totalPulled ? `, ${totalPulled} accounts` : ''}.`
       );
     } else {
       if (state.adminTab === 'crm' || state.adminTab === 'analytics') renderAdminShell(root);
@@ -2452,6 +2486,7 @@ async function triggerCrmEzrSync(root, triggerType = 'manual') {
   } catch {
     state.adminCrmSyncProgress = null;
     state.adminCrmSyncing = false;
+    state.adminCrmSyncCancelRequested = false;
     if (state.adminTab === 'crm' || state.adminTab === 'analytics') renderAdminShell(root);
     if (triggerType === 'manual') {
       showAdminToast('Network error during EZRentOut sync.', true);
@@ -2634,7 +2669,7 @@ function bindAdminCrmEvents(root) {
     escapeHtml,
     rerender: rerenderTab,
     reloadCrm,
-    triggerSync: (type) => triggerCrmEzrSync(root, type),
+    triggerSync: (type, opts) => triggerCrmEzrSync(root, type, opts),
     showToast: showAdminToast
   });
 }
@@ -2691,6 +2726,12 @@ function bindAdminAnalyticsEvents(root) {
     onJumpTab: async (tab) => {
       state.adminTab = tab;
       if (tab === 'crm' && !state.adminCrmLoaded) await refreshAdminCrm();
+      renderAdminShell(root);
+    },
+    openDateRangeSync: async () => {
+      state.adminTab = 'crm';
+      state.adminCrmSubTab = 'sync';
+      if (!state.adminCrmLoaded) await refreshAdminCrm();
       renderAdminShell(root);
     },
     triggerSync: async () => {

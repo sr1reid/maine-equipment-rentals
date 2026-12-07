@@ -1770,6 +1770,10 @@ export async function onRequest(context) {
           { results: assets },
           { results: refs },
           { results: syncLogs },
+          orderCovRow,
+          itemCovRow,
+          assetCovRow,
+          accCovRow,
           crmAnalytics
         ] = await Promise.all([
           db
@@ -1820,9 +1824,32 @@ export async function onRequest(context) {
             `)
             .all(),
           db.prepare('SELECT ref_type, ezr_id, name, email, role, city, is_active FROM crm_ezr_refs ORDER BY name ASC').all(),
-          db.prepare('SELECT * FROM crm_sync_logs ORDER BY id DESC LIMIT 12').all(),
+          db.prepare('SELECT * FROM crm_sync_logs ORDER BY id DESC LIMIT 15').all(),
+          db
+            .prepare(`
+              SELECT
+                COUNT(*) AS total_orders,
+                MIN(NULLIF(start_date, '')) AS min_date,
+                MAX(CASE WHEN start_date != '' AND start_date <= date('now', '+7 days') THEN start_date END) AS max_recent_date,
+                MAX(NULLIF(start_date, '')) AS max_date
+              FROM crm_orders
+            `)
+            .first(),
+          db.prepare('SELECT COUNT(*) AS total_items FROM crm_order_items').first(),
+          db.prepare('SELECT COUNT(*) AS total_assets FROM crm_ezr_assets').first(),
+          db.prepare('SELECT COUNT(*) AS total_accounts FROM crm_accounts').first(),
           buildCrmAnalyticsPayload(db)
         ]);
+
+        const orderCoverage = {
+          totalOrders: Number(orderCovRow?.total_orders) || 0,
+          totalItems: Number(itemCovRow?.total_items) || 0,
+          totalAssets: Number(assetCovRow?.total_assets) || 0,
+          totalAccounts: Number(accCovRow?.total_accounts) || 0,
+          minDate: orderCovRow?.min_date || '',
+          maxRecentDate: orderCovRow?.max_recent_date || orderCovRow?.max_date || '',
+          maxDate: orderCovRow?.max_date || ''
+        };
 
         return jsonResponse(
           request,
@@ -1838,6 +1865,7 @@ export async function onRequest(context) {
             },
             lastSyncAt,
             syncStale,
+            orderCoverage,
             accounts: accounts || [],
             orders: orders || [],
             deals: deals || [],
@@ -1866,7 +1894,7 @@ export async function onRequest(context) {
 
       // POST /api/admin/crm/sync (strictly read-only chunked sync from EZRentOut into local D1)
       if (route === 'admin/crm/sync' && method === 'POST') {
-        const limit = await checkRateLimit(db, request, 'ezr_sync', 160, 600);
+        const limit = await checkRateLimit(db, request, 'ezr_sync', 260, 600);
         if (!limit.allowed) {
           return jsonResponse(request, { ok: false, error: 'Sync rate limit reached. Please wait a few minutes.' }, 429, { noStore: true });
         }

@@ -4864,6 +4864,294 @@ dialog.mer-modal::backdrop {
 }
 
 /* =========================================================
+   EZRENTOUT DATE-RANGE SYNC CONTROL CENTER STYLES
+   ========================================================= */
+.crm-sync-telemetry-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin-top: 8px;
+  font-size: 12px;
+  color: #475569;
+  font-variant-numeric: tabular-nums;
+}
+
+.crm-sync-telemetry-row strong {
+  color: #0f172a;
+}
+
+.sync-coverage-strip {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 14px;
+  margin-bottom: 18px;
+}
+
+.sync-cov-card {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sync-cov-card--highlight {
+  border-top: 3px solid var(--mer-red);
+  background: linear-gradient(180deg, #fffafa 0%, #ffffff 45%);
+}
+
+.sync-cov-label {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: #64748b;
+}
+
+.sync-cov-val {
+  font-family: 'Oswald', var(--font-heading);
+  font-size: 24px;
+  font-weight: 700;
+  color: #0f172a;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+
+.sync-cov-val small {
+  font-size: 13px;
+  font-weight: 600;
+  color: #64748b;
+}
+
+.sync-cov-val--date {
+  font-size: 19px;
+}
+
+.sync-cov-sub {
+  font-size: 12px;
+  color: #64748b;
+  line-height: 1.35;
+}
+
+.sync-studio-card {
+  margin-bottom: 18px;
+}
+
+.sync-section-block {
+  padding-bottom: 18px;
+  margin-bottom: 18px;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.sync-step-label {
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: #1e3a5f;
+  margin-bottom: 10px;
+}
+
+.sync-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.sync-preset-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 10px 11px;
+  border-radius: 7px;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #0f172a;
+  cursor: pointer;
+  text-align: left;
+  transition: all 0.14s ease;
+}
+
+.sync-preset-btn strong {
+  font-size: 12.5px;
+  line-height: 1.25;
+}
+
+.sync-preset-btn span {
+  font-size: 11px;
+  color: #64748b;
+}
+
+.sync-preset-btn:hover:not(:disabled) {
+  border-color: #1e3a5f;
+  background: #f1f5f9;
+}
+
+.sync-preset-btn.active {
+  background: #1e3a5f;
+  border-color: #1e3a5f;
+  color: #ffffff;
+  box-shadow: 0 3px 10px rgba(30, 58, 95, 0.22);
+}
+
+.sync-preset-btn.active span {
+  color: #cbd5e1;
+}
+
+.sync-preset-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.sync-date-inputs-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 12px 14px;
+}
+
+.sync-date-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 170px;
+}
+
+.sync-date-field label {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  color: #475569;
+}
+
+.sync-date-arrow {
+  font-size: 18px;
+  font-weight: 700;
+  color: #94a3b8;
+  padding-top: 16px;
+}
+
+.sync-range-summary {
+  flex: 1;
+  min-width: 220px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-left: 8px;
+}
+
+.sync-range-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: #dbeafe;
+  color: #1e40af;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.sync-range-note {
+  font-size: 12.5px;
+  color: #475569;
+  line-height: 1.4;
+}
+
+.sync-scope-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+}
+
+.sync-scope-tile {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.sync-scope-tile:hover {
+  border-color: #1e3a5f;
+}
+
+.sync-scope-tile.is-checked {
+  border-color: #1e3a5f;
+  background: #f0f6ff;
+}
+
+.sync-scope-tile input[type="checkbox"] {
+  margin-top: 3px;
+  width: 16px;
+  height: 16px;
+  accent-color: #c8102e;
+  flex-shrink: 0;
+}
+
+.sync-scope-tile strong {
+  display: block;
+  font-size: 13.5px;
+  color: #0f172a;
+}
+
+.sync-scope-tile span {
+  display: block;
+  font-size: 12px;
+  color: #64748b;
+  margin-top: 2px;
+}
+
+.sync-action-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.sync-action-summary {
+  font-size: 13px;
+  color: #334155;
+}
+
+@media (max-width: 1100px) {
+  .sync-coverage-strip {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .sync-preset-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  .sync-coverage-strip,
+  .sync-scope-grid {
+    grid-template-columns: 1fr;
+  }
+  .sync-preset-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .sync-date-arrow {
+    display: none;
+  }
+}
+
+/* =========================================================
    RESPONSIVE BREAKPOINTS
    ========================================================= */
 @media (max-width: 1180px) {

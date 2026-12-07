@@ -2079,10 +2079,11 @@
             </div>
           </div>
           <div class="analytics-control-actions">
+            <button type="button" class="admin-btn admin-btn--sm" id="analytics-open-daterange-sync-btn">📅 Sync Date Range…</button>
             <button type="button" class="admin-btn admin-btn--primary admin-btn--sm" id="analytics-sync-ezr-btn" ${syncProgress ? 'disabled' : ''}>
-              ${syncProgress ? 'Syncing EZRentOut…' : '↻ Sync Latest from EZRentOut'}
+              ${syncProgress ? 'Syncing EZRentOut…' : '↻ Quick Sync (30d)'}
             </button>
-            <button type="button" class="admin-btn admin-btn--sm" id="analytics-export-csv-btn">⬇ Export Analytics CSV</button>
+            <button type="button" class="admin-btn admin-btn--sm" id="analytics-export-csv-btn">⬇ Export CSV</button>
           </div>
         </div>
 
@@ -2092,11 +2093,27 @@
             <div class="crm-sync-progress">
               <div class="crm-sync-progress-head">
                 <span>${escapeHtml(syncProgress.label || 'Syncing read-only from EZRentOut…')}</span>
-                <strong>${Math.min(100, Math.max(0, Number(syncProgress.pct) || 0))}%</strong>
+                <div style="display:flex;align-items:center;gap:10px;">
+                  <strong>${Math.min(100, Math.max(0, Number(syncProgress.pct) || 0))}%</strong>
+                  <button type="button" class="admin-btn admin-btn--sm" id="analytics-stop-sync-btn" ${state.adminCrmSyncCancelRequested ? 'disabled' : ''}>
+                    ${state.adminCrmSyncCancelRequested ? 'Stopping…' : '⏹ Stop & Finalize'}
+                  </button>
+                </div>
               </div>
               <div class="crm-sync-progress-track">
                 <div class="crm-sync-progress-fill" style="width:${Math.min(100, Math.max(4, Number(syncProgress.pct) || 4))}%;"></div>
               </div>
+              ${
+                syncProgress.pagesScanned || syncProgress.oldestDateSeen || syncProgress.matchedOrders
+                  ? `
+                    <div class="crm-sync-telemetry-row">
+                      <span>Pages scanned: <strong>${syncProgress.pagesScanned || 0}</strong></span>
+                      <span>Orders matched: <strong>${syncProgress.matchedOrders || 0}</strong></span>
+                      ${syncProgress.oldestDateSeen ? `<span>Reached date: <strong>${escapeHtml(syncProgress.oldestDateSeen)}</strong></span>` : ''}
+                    </div>
+                  `
+                  : ''
+              }
             </div>
           `
             : ''
@@ -2824,11 +2841,28 @@
   }
 
   function bindAnalyticsEvents(root, ctx) {
-    const { state, rerender, onRangeChange, onJumpCategory, onJumpTab, triggerSync, showToast, equipment, analyticsData } = ctx;
+    const { state, rerender, onRangeChange, onJumpCategory, onJumpTab, openDateRangeSync, triggerSync, showToast, equipment, analyticsData } = ctx;
 
     bindSankeyInteractions((cat) => {
       if (onJumpCategory) onJumpCategory(cat);
     });
+
+    // Open Date-Range Sync Control Center
+    const openDrBtn = document.getElementById('analytics-open-daterange-sync-btn');
+    if (openDrBtn && openDateRangeSync) {
+      openDrBtn.addEventListener('click', () => openDateRangeSync());
+    }
+
+    // Stop & Finalize active sync
+    const stopBtn = document.getElementById('analytics-stop-sync-btn');
+    if (stopBtn) {
+      stopBtn.addEventListener('click', () => {
+        state.adminCrmSyncCancelRequested = true;
+        stopBtn.disabled = true;
+        stopBtn.textContent = 'Stopping…';
+        if (showToast) showToast('Stopping scan cleanly and finalizing pulled orders…');
+      });
+    }
 
     // Sync Now from EZRentOut buttons
     ['analytics-sync-ezr-btn', 'analytics-sync-ezr-banner-btn'].forEach((btnId) => {
