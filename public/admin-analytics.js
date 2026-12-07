@@ -1050,6 +1050,117 @@
     `;
   }
 
+  function buildEzrRevenueSankeyConfig(crmAnalytics, metric, usePreview) {
+    const isRev = metric !== 'orders';
+    const rawLinks =
+      !usePreview && crmAnalytics && crmAnalytics.revenueSankey
+        ? (isRev ? crmAnalytics.revenueSankey.revenueLinks : crmAnalytics.revenueSankey.orderLinks) || []
+        : [];
+
+    const sourceLinks = usePreview
+      ? isRev
+        ? [
+            { source: 'seg:B2B Contractors', target: 'tier:VIP', sourceLabel: 'B2B Contractors', targetLabel: 'VIP', value: 118500 },
+            { source: 'seg:B2B Contractors', target: 'tier:Repeat', sourceLabel: 'B2B Contractors', targetLabel: 'Repeat', value: 64200 },
+            { source: 'seg:B2B Contractors', target: 'tier:Active', sourceLabel: 'B2B Contractors', targetLabel: 'Active', value: 28900 },
+            { source: 'seg:B2B Contractors', target: 'tier:At-Risk', sourceLabel: 'B2B Contractors', targetLabel: 'At-Risk', value: 19400 },
+            { source: 'seg:Individual Renters', target: 'tier:Repeat', sourceLabel: 'Individual Renters', targetLabel: 'Repeat', value: 16800 },
+            { source: 'seg:Individual Renters', target: 'tier:Active', sourceLabel: 'Individual Renters', targetLabel: 'Active', value: 24500 },
+            { source: 'seg:Individual Renters', target: 'tier:Dormant', sourceLabel: 'Individual Renters', targetLabel: 'Dormant', value: 9200 },
+
+            { source: 'tier:VIP', target: 'ord:Completed', sourceLabel: 'VIP', targetLabel: 'Completed', value: 78000 },
+            { source: 'tier:VIP', target: 'ord:Rented Out', sourceLabel: 'VIP', targetLabel: 'Rented Out', value: 26500 },
+            { source: 'tier:VIP', target: 'ord:Booked', sourceLabel: 'VIP', targetLabel: 'Booked', value: 14000 },
+            { source: 'tier:Repeat', target: 'ord:Completed', sourceLabel: 'Repeat', targetLabel: 'Completed', value: 52000 },
+            { source: 'tier:Repeat', target: 'ord:Rented Out', sourceLabel: 'Repeat', targetLabel: 'Rented Out', value: 18400 },
+            { source: 'tier:Repeat', target: 'ord:Booked', sourceLabel: 'Repeat', targetLabel: 'Booked', value: 10600 },
+            { source: 'tier:Active', target: 'ord:Completed', sourceLabel: 'Active', targetLabel: 'Completed', value: 28400 },
+            { source: 'tier:Active', target: 'ord:Rented Out', sourceLabel: 'Active', targetLabel: 'Rented Out', value: 16200 },
+            { source: 'tier:Active', target: 'ord:Draft', sourceLabel: 'Active', targetLabel: 'Draft', value: 8800 },
+            { source: 'tier:At-Risk', target: 'ord:Completed', sourceLabel: 'At-Risk', targetLabel: 'Completed', value: 19400 },
+            { source: 'tier:Dormant', target: 'ord:Completed', sourceLabel: 'Dormant', targetLabel: 'Completed', value: 9200 }
+          ]
+        : [
+            { source: 'seg:B2B Contractors', target: 'tier:VIP', sourceLabel: 'B2B Contractors', targetLabel: 'VIP', value: 48 },
+            { source: 'seg:B2B Contractors', target: 'tier:Repeat', sourceLabel: 'B2B Contractors', targetLabel: 'Repeat', value: 42 },
+            { source: 'seg:B2B Contractors', target: 'tier:Active', sourceLabel: 'B2B Contractors', targetLabel: 'Active', value: 24 },
+            { source: 'seg:B2B Contractors', target: 'tier:At-Risk', sourceLabel: 'B2B Contractors', targetLabel: 'At-Risk', value: 15 },
+            { source: 'seg:Individual Renters', target: 'tier:Repeat', sourceLabel: 'Individual Renters', targetLabel: 'Repeat', value: 21 },
+            { source: 'seg:Individual Renters', target: 'tier:Active', sourceLabel: 'Individual Renters', targetLabel: 'Active', value: 36 },
+            { source: 'seg:Individual Renters', target: 'tier:Dormant', sourceLabel: 'Individual Renters', targetLabel: 'Dormant', value: 14 },
+
+            { source: 'tier:VIP', target: 'ord:Completed', sourceLabel: 'VIP', targetLabel: 'Completed', value: 32 },
+            { source: 'tier:VIP', target: 'ord:Rented Out', sourceLabel: 'VIP', targetLabel: 'Rented Out', value: 10 },
+            { source: 'tier:VIP', target: 'ord:Booked', sourceLabel: 'VIP', targetLabel: 'Booked', value: 6 },
+            { source: 'tier:Repeat', target: 'ord:Completed', sourceLabel: 'Repeat', targetLabel: 'Completed', value: 41 },
+            { source: 'tier:Repeat', target: 'ord:Rented Out', sourceLabel: 'Repeat', targetLabel: 'Rented Out', value: 14 },
+            { source: 'tier:Repeat', target: 'ord:Booked', sourceLabel: 'Repeat', targetLabel: 'Booked', value: 8 },
+            { source: 'tier:Active', target: 'ord:Completed', sourceLabel: 'Active', targetLabel: 'Completed', value: 34 },
+            { source: 'tier:Active', target: 'ord:Rented Out', sourceLabel: 'Active', targetLabel: 'Rented Out', value: 17 },
+            { source: 'tier:Active', target: 'ord:Draft', sourceLabel: 'Active', targetLabel: 'Draft', value: 9 },
+            { source: 'tier:At-Risk', target: 'ord:Completed', sourceLabel: 'At-Risk', targetLabel: 'Completed', value: 15 },
+            { source: 'tier:Dormant', target: 'ord:Completed', sourceLabel: 'Dormant', targetLabel: 'Completed', value: 14 }
+          ]
+      : rawLinks;
+
+    const segColors = { 'B2B Contractors': '#1e3a5f', 'Individual Renters': '#0f766e' };
+    const tierColors = {
+      VIP: '#d97706',
+      Repeat: '#15803d',
+      Active: '#2563eb',
+      'At-Risk': '#ea580c',
+      Dormant: '#dc2626',
+      Prospect: '#64748b'
+    };
+    const tierOrder = { VIP: 0, Repeat: 1, Active: 2, 'At-Risk': 3, Dormant: 4, Prospect: 5 };
+    const ordColors = {
+      Completed: '#15803d',
+      'Rented Out': '#c8102e',
+      Booked: '#2563eb',
+      Returned: '#0f766e',
+      Draft: '#64748b',
+      Sold: '#1e3a5f'
+    };
+
+    const nodesMap = new Map();
+    const ensure = (id, label) => {
+      if (nodesMap.has(id)) return;
+      let col = 0;
+      let color = '#475569';
+      let sortOrder;
+      if (id.startsWith('seg:')) {
+        col = 0;
+        color = segColors[label] || '#1e3a5f';
+      } else if (id.startsWith('tier:')) {
+        col = 1;
+        color = tierColors[label] || '#475569';
+        sortOrder = tierOrder[label] ?? 9;
+      } else {
+        col = 2;
+        color = ordColors[label] || '#64748b';
+      }
+      nodesMap.set(id, { id, label, col, color, ...(sortOrder !== undefined ? { sortOrder } : {}) });
+    };
+
+    const links = sourceLinks.map((l) => {
+      ensure(l.source, l.sourceLabel || l.source.split(':').slice(1).join(':'));
+      ensure(l.target, l.targetLabel || l.target.split(':').slice(1).join(':'));
+      return { source: l.source, target: l.target, value: l.value };
+    });
+
+    return {
+      id: 'ezr-revenue',
+      columns: ['Customer Segment', 'Retention Tier', 'EZRentOut Order Status'],
+      nodes: Array.from(nodesMap.values()),
+      links,
+      valueType: isRev ? 'currency' : 'count',
+      unitSingular: 'order',
+      unitPlural: 'orders',
+      width: 1040,
+      height: 410
+    };
+  }
+
   // =========================================================================
   // MAIN ANALYTICS TAB RENDERER
   // =========================================================================
@@ -1072,6 +1183,8 @@
     const catBarMode = state.adminCatBarMode || 'daily';
     const demandSubTab = state.adminDemandSubTab || 'units';
     const usePreview = Boolean(state.adminAnalyticsPreview);
+    const ezrMetric = state.adminEzrSankeyMetric || 'revenue';
+    const useEzrPreview = Boolean(state.adminEzrPreview);
 
     // Core Fleet Economics (Live from all 262 units)
     const totalUnits = equipment.length;
@@ -1152,6 +1265,44 @@
           <button type="button" class="admin-btn admin-btn--dark admin-btn--sm" id="analytics-toggle-preview-btn">
             Preview Interactive Sample Sankey
           </button>
+        </div>
+      `;
+    }
+
+    // Sankey #3: EZRentOut Revenue & Customer Retention (synced read-only CRM orders)
+    const crmData = (analyticsData && analyticsData.crm) || (state.adminCrm && state.adminCrm.analytics) || null;
+    const crmSummary = (crmData && crmData.summary) || {
+      totalAccounts: 0,
+      totalOrders: 0,
+      activeOrders: 0,
+      totalRevenue: 0,
+      activeRevenue: 0,
+      openBalance: 0,
+      repeatRatePct: 0,
+      atRiskOrDormant: 0
+    };
+    const ezrHasLiveOrders = Boolean(
+      crmData &&
+        crmData.revenueSankey &&
+        ((crmData.revenueSankey.revenueLinks && crmData.revenueSankey.revenueLinks.length > 0) ||
+          (crmData.revenueSankey.orderLinks && crmData.revenueSankey.orderLinks.length > 0))
+    );
+    const showEzrPreview = !ezrHasLiveOrders && useEzrPreview;
+    let ezrSankeyHtml = '';
+    if (ezrHasLiveOrders || showEzrPreview) {
+      const ezrCfg = buildEzrRevenueSankeyConfig(crmData, ezrMetric, showEzrPreview);
+      ezrSankeyHtml = renderSankeySvg(ezrCfg, escapeHtml);
+    } else {
+      ezrSankeyHtml = `
+        <div class="analytics-live-empty">
+          <div class="analytics-live-empty-title">EZRentOut Revenue &amp; Customer Retention Sankey Ready</div>
+          <p class="analytics-live-empty-desc">
+            Once your read-only EZRentOut Cloudflare Secrets are configured and synced in the <strong>CRM</strong> tab, this diagram automatically traces real rental revenue and order volume from <strong>B2B vs. Individual Accounts → Retention Tier (VIP / Repeat / Active / At-Risk / Dormant) → Order Status</strong>.
+          </p>
+          <div class="admin-btn-group" style="justify-content:center;">
+            <button type="button" class="admin-btn admin-btn--primary admin-btn--sm" data-jump-tab="crm">Open CRM Sync Setup →</button>
+            <button type="button" class="admin-btn admin-btn--dark admin-btn--sm" id="analytics-ezr-preview-btn">Preview Sample Revenue Sankey</button>
+          </div>
         </div>
       `;
     }
@@ -1446,6 +1597,70 @@
           </div>
           <div class="analytics-card-body analytics-sankey-body">
             ${funnelSankeyHtml}
+          </div>
+        </section>
+
+        <!-- SANKEY DIAGRAM 3: EZRENTOUT REVENUE & CUSTOMER RETENTION -->
+        <section class="admin-card analytics-card">
+          <div class="analytics-card-head">
+            <div>
+              <div class="analytics-title-inline">
+                <h3>EZRentOut Revenue &amp; Customer Retention Sankey</h3>
+                ${
+                  showEzrPreview
+                    ? `<span class="analytics-preview-badge">Sample Preview — Not Live Data</span>`
+                    : ezrHasLiveOrders
+                      ? `<span class="analytics-live-badge">Live EZRentOut Sync</span>`
+                      : `<span class="analytics-mini-pill">Awaiting EZRentOut Sync</span>`
+                }
+              </div>
+              <p class="analytics-card-sub">
+                Traces synced EZRentOut rental orders from B2B vs. Individual Segment → Customer Retention Tier → Order Status.
+              </p>
+            </div>
+            <div class="analytics-card-controls">
+              <div class="analytics-segmented" role="group" aria-label="EZRentOut Sankey metric">
+                <button type="button" class="analytics-seg-btn ${ezrMetric === 'revenue' ? 'active' : ''}" data-ezr-metric="revenue">Rental Revenue ($)</button>
+                <button type="button" class="analytics-seg-btn ${ezrMetric === 'orders' ? 'active' : ''}" data-ezr-metric="orders">Order Volume</button>
+              </div>
+              ${
+                !ezrHasLiveOrders
+                  ? `<button type="button" class="admin-btn admin-btn--sm" id="analytics-ezr-header-preview-btn">${useEzrPreview ? 'Exit Preview' : 'Sample Preview'}</button>`
+                  : ''
+              }
+              ${
+                ezrHasLiveOrders || showEzrPreview
+                  ? `<button type="button" class="admin-btn admin-btn--sm" data-download-svg="ezr-revenue">Export SVG</button>`
+                  : ''
+              }
+            </div>
+          </div>
+          <div class="analytics-card-body analytics-sankey-body">
+            ${ezrSankeyHtml}
+            ${
+              ezrHasLiveOrders
+                ? `
+                <div class="analytics-branch-calls-strip" style="margin-top:14px;">
+                  <div>
+                    <span class="analytics-mini-k">Synced Rental Revenue</span>
+                    <strong>${fmtCompactMoney(crmSummary.totalRevenue)}</strong>
+                  </div>
+                  <div>
+                    <span class="analytics-mini-k">Active Rentals (${crmSummary.activeOrders})</span>
+                    <strong>${fmtCompactMoney(crmSummary.activeRevenue)}</strong>
+                  </div>
+                  <div>
+                    <span class="analytics-mini-k">Repeat Customer Rate</span>
+                    <strong>${crmSummary.repeatRatePct}%</strong>
+                  </div>
+                  <div>
+                    <span class="analytics-mini-k">Open A/R Balance</span>
+                    <strong style="color:${crmSummary.openBalance > 0 ? '#b91c1c' : '#0f172a'};">${fmtCompactMoney(crmSummary.openBalance)}</strong>
+                  </div>
+                </div>
+              `
+                : ''
+            }
           </div>
         </section>
 
@@ -1889,6 +2104,24 @@
       if (btn) {
         btn.addEventListener('click', () => {
           state.adminAnalyticsPreview = !state.adminAnalyticsPreview;
+          rerender();
+        });
+      }
+    });
+
+    // EZRentOut Revenue & Retention Sankey controls
+    document.querySelectorAll('[data-ezr-metric]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.adminEzrSankeyMetric = btn.getAttribute('data-ezr-metric');
+        rerender();
+      });
+    });
+
+    ['analytics-ezr-preview-btn', 'analytics-ezr-header-preview-btn'].forEach((btnId) => {
+      const btn = document.getElementById(btnId);
+      if (btn) {
+        btn.addEventListener('click', () => {
+          state.adminEzrPreview = !state.adminEzrPreview;
           rerender();
         });
       }

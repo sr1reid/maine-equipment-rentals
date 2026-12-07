@@ -102,7 +102,24 @@ const state = {
   adminFunnelMode: 'journey',
   adminCatBarMode: 'daily',
   adminDemandSubTab: 'units',
-  adminAnalyticsPreview: false
+  adminAnalyticsPreview: false,
+  adminEzrSankeyMetric: 'revenue',
+  adminEzrPreview: false,
+  adminCrm: null,
+  adminCrmLoaded: false,
+  adminCrmSubTab: 'customers',
+  adminCrmSearch: '',
+  adminCrmTypeFilter: '',
+  adminCrmTierFilter: '',
+  adminCrmSort: 'spend',
+  adminCrmTaskFilter: 'open',
+  adminCrmOrdersMode: 'orders',
+  adminCrmOrderSearch: '',
+  adminCrmOrderStatus: '',
+  adminCrmSelectedAccountId: null,
+  adminCrmApplyFleet: true,
+  adminCrmSyncing: false,
+  adminCrmSyncProgress: null
 };
 
 // First-party privacy-friendly visitor telemetry (zero cookies, zero PII, skips /admin)
@@ -2347,6 +2364,118 @@ async function refreshAdminAnalytics(range = state.adminAnalyticsRange || '30d')
   }
 }
 
+async function refreshAdminCrm() {
+  try {
+    const res = await adminFetch('/api/admin/crm/overview');
+    if (res.ok) {
+      const d = await res.json();
+      state.adminCrm = d || null;
+      state.adminCrmLoaded = true;
+    }
+  } catch {
+    // ignore transient error
+  }
+}
+
+let crmHourlyTimerId = null;
+
+function stopCrmHourlyTimer() {
+  if (crmHourlyTimerId) {
+    clearInterval(crmHourlyTimerId);
+    crmHourlyTimerId = null;
+  }
+}
+
+async function triggerCrmEzrSync(root, triggerType = 'manual') {
+  if (state.adminCrmSyncing || !window.MERAdminCRM) return;
+  if (!state.adminCrm || !state.adminCrm.ezrConfig || !state.adminCrm.ezrConfig.configured) {
+    if (triggerType === 'manual') {
+      showAdminToast('Add EZRENTOUT_SUBDOMAIN and EZRENTOUT_API_TOKEN in Cloudflare Pages Settings first.', true);
+    }
+    return;
+  }
+
+  state.adminCrmSyncing = true;
+  state.adminCrmSyncProgress = { label: 'Connecting read-only to EZRentOut…', pct: 4 };
+  if (state.adminTab === 'crm') {
+    const tabEl = document.getElementById('admin-tab-content');
+    if (tabEl) {
+      tabEl.innerHTML = renderAdminCrmTab();
+      bindAdminCrmEvents(root);
+    }
+  }
+
+  try {
+    const result = await window.MERAdminCRM.runChunkedEzrSync(
+      { adminFetch, state },
+      {
+        triggerType,
+        onProgress: (prog) => {
+          state.adminCrmSyncProgress = prog;
+          if (state.adminTab === 'crm') {
+            const tabEl = document.getElementById('admin-tab-content');
+            if (tabEl) {
+              tabEl.innerHTML = renderAdminCrmTab();
+              bindAdminCrmEvents(root);
+            }
+          }
+        }
+      }
+    );
+
+    state.adminCrmSyncProgress = null;
+    state.adminCrmSyncing = false;
+
+    if (result && result.ok) {
+      await Promise.all([refreshAdminCrm(), refreshAdminAnalytics(), loadInitialData()]);
+      if (state.adminUser) renderAdminShell(root);
+      const totalPulled =
+        (result.counts.businesses || 0) +
+        (result.counts.customers || 0) +
+        (result.counts.contacts || 0);
+      showAdminToast(
+        `EZRentOut sync complete: ${totalPulled} accounts, ${result.counts.orders || 0} orders, ${result.counts.assets || 0} assets.`
+      );
+    } else {
+      if (state.adminTab === 'crm') renderAdminShell(root);
+      if (triggerType === 'manual') {
+        showAdminToast((result && result.error) || 'EZRentOut sync failed.', true);
+      }
+    }
+  } catch {
+    state.adminCrmSyncProgress = null;
+    state.adminCrmSyncing = false;
+    if (state.adminTab === 'crm') renderAdminShell(root);
+    if (triggerType === 'manual') {
+      showAdminToast('Network error during EZRentOut sync.', true);
+    }
+  }
+}
+
+function ensureCrmHourlyTimer(root) {
+  if (!state.adminUser) {
+    stopCrmHourlyTimer();
+    return;
+  }
+  // Immediate stale check (auto-refreshes if configured and last sync >= 1 hour old)
+  if (state.adminCrm && state.adminCrm.ezrConfig && state.adminCrm.ezrConfig.configured && state.adminCrm.syncStale) {
+    triggerCrmEzrSync(root, 'auto_hourly');
+  }
+  if (crmHourlyTimerId) return;
+  crmHourlyTimerId = setInterval(async () => {
+    if (!state.adminUser || document.hidden || state.adminCrmSyncing) return;
+    const cfg = state.adminCrm && state.adminCrm.ezrConfig;
+    if (!cfg || !cfg.configured) return;
+    const lastMs = state.adminCrm.lastSyncAt ? Date.parse(state.adminCrm.lastSyncAt) : 0;
+    if (!lastMs || Date.now() - lastMs >= 60 * 60 * 1000) {
+      const appRoot = document.getElementById('app-root');
+      if (appRoot && window.location.pathname.toLowerCase() === '/admin') {
+        await triggerCrmEzrSync(appRoot, 'auto_hourly');
+      }
+    }
+  }, 5 * 60 * 1000); // check every 5 min, triggers sync once >= 60 min elapsed
+}
+
 async function renderAdminView(root, { forceVerify = false, refreshLeads = false } = {}) {
   // Verify HttpOnly session once per admin session (or when forced)
   if (!state.adminSessionChecked || forceVerify) {
@@ -2367,6 +2496,7 @@ async function renderAdminView(root, { forceVerify = false, refreshLeads = false
   }
 
   if (!state.adminUser) {
+    stopCrmHourlyTimer();
     root.innerHTML = `
       <div class="interior-page" style="max-width:480px;">
         <div class="location-card">
@@ -2427,6 +2557,7 @@ async function renderAdminView(root, { forceVerify = false, refreshLeads = false
               state.adminSessionChecked = true;
               state.adminLeadsLoaded = false;
               state.adminAnalyticsLoaded = false;
+              state.adminCrmLoaded = false;
               renderAdminView(root, { refreshLeads: true });
             } else {
               errEl.textContent = data.error || 'Google sign-in failed.';
@@ -2451,13 +2582,54 @@ async function renderAdminView(root, { forceVerify = false, refreshLeads = false
     return;
   }
 
-  // Load leads and analytics once on initial entry so KPIs and Analytics are ready immediately
+  // Load leads, CRM, and analytics once on initial entry so KPIs, CRM & Analytics are ready immediately
   const loaders = [];
   if (!state.adminLeadsLoaded || refreshLeads) loaders.push(refreshAdminLeads());
   if (!state.adminAnalyticsLoaded || refreshLeads) loaders.push(refreshAdminAnalytics());
+  if (!state.adminCrmLoaded || refreshLeads) loaders.push(refreshAdminCrm());
   if (loaders.length) await Promise.all(loaders);
 
   renderAdminShell(root);
+  ensureCrmHourlyTimer(root);
+}
+
+function renderAdminCrmTab() {
+  if (!window.MERAdminCRM) {
+    return `<div class="admin-panel" style="padding:28px;text-align:center;color:#64748b;">CRM module is loading…</div>`;
+  }
+  return window.MERAdminCRM.renderCrmTab({
+    state,
+    leads: state.adminLeads,
+    escapeHtml
+  });
+}
+
+function bindAdminCrmEvents(root) {
+  if (!window.MERAdminCRM) return;
+  const rerenderTab = () => {
+    const tabEl = document.getElementById('admin-tab-content');
+    if (tabEl) {
+      tabEl.innerHTML = renderAdminCrmTab();
+      bindAdminCrmEvents(root);
+    } else {
+      renderAdminShell(root);
+    }
+  };
+  const reloadCrm = async () => {
+    await Promise.all([refreshAdminCrm(), refreshAdminAnalytics()]);
+    renderAdminShell(root);
+  };
+
+  window.MERAdminCRM.bindCrmEvents(root, {
+    state,
+    leads: state.adminLeads,
+    adminFetch,
+    escapeHtml,
+    rerender: rerenderTab,
+    reloadCrm,
+    triggerSync: (type) => triggerCrmEzrSync(root, type),
+    showToast: showAdminToast
+  });
 }
 
 function renderAdminAnalyticsTab() {
@@ -2509,8 +2681,9 @@ function bindAdminAnalyticsEvents(root) {
       renderAdminShell(root);
       showAdminToast(`Filtered inventory to ${cat}.`);
     },
-    onJumpTab: (tab) => {
+    onJumpTab: async (tab) => {
       state.adminTab = tab;
+      if (tab === 'crm' && !state.adminCrmLoaded) await refreshAdminCrm();
       renderAdminShell(root);
     },
     showToast: showAdminToast
@@ -2526,6 +2699,8 @@ function renderAdminShell(root) {
   const hermonCount = state.equipment.filter((u) => (u.location || '').toLowerCase().includes('hermon')).length;
   const newLeadsCount = state.adminLeads.filter((l) => l.status === 'New').length;
   const totalLeadsCount = state.adminLeads.length;
+  const crmAccountsCount = (state.adminCrm && state.adminCrm.accounts ? state.adminCrm.accounts.length : 0);
+  const crmOpenTasksCount = (state.adminCrm && state.adminCrm.tasks ? state.adminCrm.tasks.filter((t) => t.status !== 'Completed').length : 0);
 
   const userEmail = state.adminUser ? state.adminUser.email : '';
   const userName = state.adminUser ? state.adminUser.name : '';
@@ -2538,7 +2713,7 @@ function renderAdminShell(root) {
           <div class="admin-brand">
             <div>
               <h1 class="admin-brand-title">MAINE EQUIPMENT RENTALS — ADMIN PORTAL</h1>
-              <div class="admin-brand-sub">Fleet Inventory, Analytics, Pricing, Customer Inquiries &amp; Team Access</div>
+              <div class="admin-brand-sub">Fleet Inventory, CRM &amp; EZRentOut Sync, Analytics, Pricing &amp; Team Access</div>
             </div>
           </div>
           <div class="admin-bar-right">
@@ -2576,11 +2751,11 @@ function renderAdminShell(root) {
             </div>
           </div>
 
-          <div class="admin-kpi-card admin-kpi-card--clickable" data-kpi-action="leads-new">
-            <span class="admin-kpi-label">Customer Leads</span>
-            <span class="admin-kpi-value ${newLeadsCount > 0 ? 'admin-kpi-value--alert' : ''}">${newLeadsCount} <span style="font-size:15px;font-weight:400;color:#64748b;">New</span></span>
+          <div class="admin-kpi-card admin-kpi-card--clickable" data-kpi-action="crm">
+            <span class="admin-kpi-label">CRM &amp; EZRentOut</span>
+            <span class="admin-kpi-value">${crmAccountsCount.toLocaleString('en-US')} <span style="font-size:14px;font-weight:400;color:#64748b;">Accounts</span></span>
             <div class="admin-kpi-meta">
-              <span>${totalLeadsCount} total submissions</span>
+              <span>${crmOpenTasksCount} open tasks · ${newLeadsCount} new leads</span>
             </div>
           </div>
 
@@ -2588,7 +2763,7 @@ function renderAdminShell(root) {
             <span class="admin-kpi-label">Analytics &amp; Sankey</span>
             <span class="admin-kpi-value">${(state.adminAnalytics && state.adminAnalytics.summary ? state.adminAnalytics.summary.uniqueSessions : 0).toLocaleString('en-US')} <span style="font-size:14px;font-weight:400;color:#64748b;">Sessions</span></span>
             <div class="admin-kpi-meta">
-              <span>Fleet flow, rates &amp; funnels</span>
+              <span>Fleet flow, revenue &amp; funnels</span>
             </div>
           </div>
         </div>
@@ -2598,6 +2773,10 @@ function renderAdminShell(root) {
             <button type="button" role="tab" class="admin-tab ${state.adminTab === 'inventory' ? 'active' : ''}" data-admin-tab="inventory">
               Equipment &amp; Rates
               <span class="admin-tab-count">${totalUnits}</span>
+            </button>
+            <button type="button" role="tab" class="admin-tab ${state.adminTab === 'crm' ? 'active' : ''}" data-admin-tab="crm">
+              CRM
+              <span class="admin-tab-count">${crmAccountsCount || 'EZR'}</span>
             </button>
             <button type="button" role="tab" class="admin-tab ${state.adminTab === 'analytics' ? 'active' : ''}" data-admin-tab="analytics">
               Analytics
@@ -2623,6 +2802,7 @@ function renderAdminShell(root) {
 
         <div id="admin-tab-content">
           ${state.adminTab === 'inventory' ? renderAdminInventoryTab() : ''}
+          ${state.adminTab === 'crm' ? renderAdminCrmTab() : ''}
           ${state.adminTab === 'analytics' ? renderAdminAnalyticsTab() : ''}
           ${state.adminTab === 'tiles' ? renderAdminTilesTab() : ''}
           ${state.adminTab === 'leads' ? renderAdminLeadsTab() : ''}
@@ -2639,6 +2819,9 @@ function renderAdminShell(root) {
       if (nextTab === 'analytics' && !state.adminAnalyticsLoaded) {
         await refreshAdminAnalytics();
       }
+      if (nextTab === 'crm' && !state.adminCrmLoaded) {
+        await refreshAdminCrm();
+      }
       renderAdminShell(root);
     });
   });
@@ -2654,6 +2837,9 @@ function renderAdminShell(root) {
         state.adminTab = 'inventory';
         state.adminStatus = onRentCount > 0 ? 'On Rent' : 'Available';
         state.adminPage = 1;
+      } else if (action === 'crm') {
+        state.adminTab = 'crm';
+        if (!state.adminCrmLoaded) await refreshAdminCrm();
       } else if (action === 'leads-new') {
         state.adminTab = 'leads';
         state.adminLeadStatus = newLeadsCount > 0 ? 'New' : '';
@@ -2677,7 +2863,7 @@ function renderAdminShell(root) {
     refreshBtn.addEventListener('click', async () => {
       refreshBtn.disabled = true;
       refreshBtn.textContent = 'Refreshing...';
-      await Promise.all([loadInitialData(), refreshAdminLeads(), refreshAdminAnalytics()]);
+      await Promise.all([loadInitialData(), refreshAdminLeads(), refreshAdminAnalytics(), refreshAdminCrm()]);
       renderAdminShell(root);
       showAdminToast('Data refreshed from database.');
     });
@@ -2686,6 +2872,7 @@ function renderAdminShell(root) {
   const logoutBtn = document.getElementById('admin-logout-btn');
   if (logoutBtn) {
     logoutBtn.addEventListener('click', async () => {
+      stopCrmHourlyTimer();
       try {
         await adminFetch('/api/admin/logout', { method: 'POST' });
       } catch {
@@ -2698,6 +2885,8 @@ function renderAdminShell(root) {
       state.adminLeadsLoaded = false;
       state.adminAnalytics = null;
       state.adminAnalyticsLoaded = false;
+      state.adminCrm = null;
+      state.adminCrmLoaded = false;
       state.adminSelectedIds = [];
       if (window.google && window.google.accounts && window.google.accounts.id) {
         window.google.accounts.id.disableAutoSelect();
@@ -2707,6 +2896,7 @@ function renderAdminShell(root) {
   }
 
   if (state.adminTab === 'inventory') bindAdminInventoryEvents(root);
+  if (state.adminTab === 'crm') bindAdminCrmEvents(root);
   if (state.adminTab === 'analytics') bindAdminAnalyticsEvents(root);
   if (state.adminTab === 'tiles') bindAdminTilesEvents(root);
   if (state.adminTab === 'leads') bindAdminLeadsEvents(root);
@@ -3779,7 +3969,10 @@ function renderAdminLeadsTab() {
                     </select>
                   </td>
                   <td>
-                    <button type="button" class="admin-btn admin-btn--danger admin-btn--sm" data-del-lead="${escapeHtml(l.id)}" title="Delete lead">✕</button>
+                    <div class="admin-row-actions">
+                      <button type="button" class="admin-btn admin-btn--sm" data-lead-to-deal="${escapeHtml(l.id)}" title="Send to CRM Pipeline">→ CRM</button>
+                      <button type="button" class="admin-btn admin-btn--danger admin-btn--sm" data-del-lead="${escapeHtml(l.id)}" title="Delete lead">✕</button>
+                    </div>
                   </td>
                 </tr>
               `).join('')}
@@ -3896,6 +4089,40 @@ function bindAdminLeadsEvents(root) {
       } else {
         showAdminToast('Failed to update lead status.', true);
       }
+    });
+  });
+
+  document.querySelectorAll('[data-lead-to-deal]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.getAttribute('data-lead-to-deal');
+      const lead = state.adminLeads.find((l) => String(l.id) === String(id));
+      if (!lead || !window.MERAdminCRM) return;
+      window.MERAdminCRM.openDealModal(
+        {
+          state,
+          adminFetch,
+          escapeHtml,
+          reloadCrm: async () => {
+            await Promise.all([refreshAdminCrm(), refreshAdminAnalytics()]);
+            state.adminTab = 'crm';
+            state.adminCrmSubTab = 'pipeline';
+            renderAdminShell(root);
+          },
+          showToast: showAdminToast
+        },
+        null,
+        {
+          lead_id: lead.id,
+          title: `${lead.first_name || ''} ${lead.last_name || ''} — ${lead.equipment_title || lead.lead_type || 'Rental Inquiry'}`.trim(),
+          contact_name: `${lead.first_name || ''} ${lead.last_name || ''}`.trim(),
+          email: lead.email || '',
+          phone: lead.phone || '',
+          equipment_interest: lead.equipment_title || '',
+          branch: lead.location_preference || 'Manchester',
+          source: 'Website',
+          notes: lead.comments || ''
+        }
+      );
     });
   });
 

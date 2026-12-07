@@ -11,6 +11,14 @@
  * - Strict input validation, size caps, URL/MIME allowlists, and email HTML escaping
  */
 
+import {
+  getEzrConfig,
+  ensureCrmTables,
+  testEzrConnection,
+  syncEzrResourceChunk,
+  buildCrmAnalyticsPayload
+} from '../../lib/ezrentout.js';
+
 const ALLOWED_ORIGINS = new Set([
   'https://merbuild.com',
   'https://www.merbuild.com',
@@ -1702,7 +1710,485 @@ export async function onRequest(context) {
 
         const { results } = await stmt.all();
         const analytics = buildAnalyticsPayload(results || [], range);
+        analytics.crm = await buildCrmAnalyticsPayload(db);
         return jsonResponse(request, { ok: true, analytics }, 200, { noStore: true });
+      }
+
+      // =========================================================
+      // CRM & STRICTLY READ-ONLY EZRENTOUT ENDPOINTS
+      // =========================================================
+
+      // GET /api/admin/crm/overview
+      if (route === 'admin/crm/overview' && method === 'GET') {
+        await ensureCrmTables(db);
+        const cfg = getEzrConfig(env);
+        const lastSyncAt = await getSetting(db, 'crm_last_sync_at', '');
+        const lastSyncMs = lastSyncAt ? Date.parse(lastSyncAt) : 0;
+        const syncStale = Boolean(
+          cfg.configured && (!lastSyncMs || Date.now() - lastSyncMs >= 60 * 60 * 1000)
+        );
+
+        const [
+          { results: accounts },
+          { results: orders },
+          { results: deals },
+          { results: tasks },
+          { results: notes },
+          { results: assets },
+          { results: refs },
+          { results: syncLogs },
+          crmAnalytics
+        ] = await Promise.all([
+          db
+            .prepare(`
+              SELECT id, source, ezr_id, account_type, name, company_name, parent_ezr_business_id,
+                     email, phone, city, state, address, industry, tax_exempt, is_active,
+                     assigned_rep, preferred_branch, tier, custom_tags, lifetime_spend,
+                     open_balance, order_count, active_order_count, last_order_date,
+                     created_at, updated_at
+              FROM crm_accounts
+              ORDER BY lifetime_spend DESC, active_order_count DESC, updated_at DESC
+              LIMIT 600
+            `)
+            .all(),
+          db
+            .prepare(`
+              SELECT id, ezr_order_id, order_number, account_ezr_id, customer_name, business_name,
+                     status, start_date, due_date, return_date, total_amount, paid_amount, balance_due,
+                     location_name, assigned_rep, item_count, items_summary, description, synced_at
+              FROM crm_orders
+              ORDER BY COALESCE(start_date, '') DESC, id DESC
+              LIMIT 400
+            `)
+            .all(),
+          db
+            .prepare('SELECT * FROM crm_deals ORDER BY updated_at DESC, id DESC LIMIT 300')
+            .all(),
+          db
+            .prepare(`
+              SELECT * FROM crm_tasks
+              ORDER BY CASE WHEN status = 'Open' THEN 0 ELSE 1 END,
+                       COALESCE(NULLIF(due_date, ''), '9999-12-31') ASC,
+                       id DESC
+              LIMIT 300
+            `)
+            .all(),
+          db
+            .prepare('SELECT * FROM crm_notes ORDER BY created_at DESC, id DESC LIMIT 250')
+            .all(),
+          db
+            .prepare(`
+              SELECT id, ezr_asset_id, sequence_num, identifier, name, group_name, location_name,
+                     ezr_status, mapped_status, in_maintenance, maintenance_note,
+                     checked_out_to, matched_equipment_id, synced_at
+              FROM crm_ezr_assets
+              ORDER BY in_maintenance DESC, CASE WHEN mapped_status = 'On Rent' THEN 0 ELSE 1 END, name ASC
+              LIMIT 500
+            `)
+            .all(),
+          db.prepare('SELECT ref_type, ezr_id, name, email, role, city, is_active FROM crm_ezr_refs ORDER BY name ASC').all(),
+          db.prepare('SELECT * FROM crm_sync_logs ORDER BY id DESC LIMIT 12').all(),
+          buildCrmAnalyticsPayload(db)
+        ]);
+
+        return jsonResponse(
+          request,
+          {
+            ok: true,
+            ezrConfig: {
+              configured: cfg.configured,
+              hasSubdomain: cfg.hasSubdomain,
+              hasToken: cfg.hasToken,
+              subdomain: cfg.subdomain,
+              subdomainInvalid: cfg.subdomainInvalid,
+              readOnly: true
+            },
+            lastSyncAt,
+            syncStale,
+            accounts: accounts || [],
+            orders: orders || [],
+            deals: deals || [],
+            tasks: tasks || [],
+            notes: notes || [],
+            assets: assets || [],
+            locations: (refs || []).filter((r) => r.ref_type === 'location'),
+            members: (refs || []).filter((r) => r.ref_type === 'member'),
+            syncLogs: syncLogs || [],
+            analytics: crmAnalytics
+          },
+          200,
+          { noStore: true }
+        );
+      }
+
+      // POST /api/admin/crm/test-connection (strictly read-only GET to EZRentOut /locations.api)
+      if (route === 'admin/crm/test-connection' && method === 'POST') {
+        const result = await testEzrConnection(env);
+        return jsonResponse(request, result, result.ok ? 200 : (result.status || 400), { noStore: true });
+      }
+
+      // POST /api/admin/crm/sync (strictly read-only chunked sync from EZRentOut into local D1)
+      if (route === 'admin/crm/sync' && method === 'POST') {
+        await ensureCrmTables(db);
+        const parsed = await readJsonBody(request, MAX_JSON_BYTES);
+        if (parsed.error) {
+          return jsonResponse(request, { error: parsed.error }, parsed.status, { noStore: true });
+        }
+        const result = await syncEzrResourceChunk(db, env, adminUser, parsed.data);
+        return jsonResponse(request, result, result.ok ? 200 : (result.status || 502), { noStore: true });
+      }
+
+      // POST /api/admin/crm/accounts (create local CRM account — never writes to EZRentOut)
+      if (route === 'admin/crm/accounts' && method === 'POST') {
+        const parsed = await readJsonBody(request, MAX_JSON_BYTES);
+        if (parsed.error) {
+          return jsonResponse(request, { error: parsed.error }, parsed.status, { noStore: true });
+        }
+        const b = parsed.data;
+        const name = cleanSingleLine(b.name || '', 180);
+        if (!name) {
+          return jsonResponse(request, { error: 'Account name is required.' }, 400, { noStore: true });
+        }
+        const allowedTypes = new Set(['Business', 'Individual', 'Contact']);
+        const accountType = allowedTypes.has(b.account_type) ? b.account_type : 'Business';
+        const allowedTiers = new Set(['VIP', 'Repeat', 'Active', 'At-Risk', 'Dormant', 'Prospect']);
+        const tier = allowedTiers.has(b.tier) ? b.tier : 'Prospect';
+        const source = b.source === 'website_lead' ? 'website_lead' : 'manual';
+
+        const info = await db
+          .prepare(`
+            INSERT INTO crm_accounts (
+              source, account_type, name, company_name, email, phone, city, state, address,
+              industry, assigned_rep, preferred_branch, tier, custom_tags
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `)
+          .bind(
+            source,
+            accountType,
+            name,
+            cleanSingleLine(b.company_name || (accountType === 'Business' ? name : ''), 180),
+            cleanSingleLine(b.email || '', 200).toLowerCase(),
+            cleanSingleLine(b.phone || '', 60),
+            cleanSingleLine(b.city || '', 80),
+            cleanSingleLine(b.state || 'ME', 40),
+            cleanSingleLine(b.address || '', 240),
+            cleanSingleLine(b.industry || '', 80),
+            cleanSingleLine(b.assigned_rep || adminUser.email, 120),
+            cleanSingleLine(b.preferred_branch || 'Manchester', 60),
+            tier,
+            cleanSingleLine(b.custom_tags || '', 300)
+          )
+          .run();
+
+        return jsonResponse(request, { ok: true, id: info?.meta?.last_row_id || null }, 200, { noStore: true });
+      }
+
+      // PATCH or DELETE /api/admin/crm/accounts/:id (local CRM metadata only — never writes to EZRentOut)
+      if (routeParts[0] === 'admin' && routeParts[1] === 'crm' && routeParts[2] === 'accounts' && routeParts[3]) {
+        const accId = parsePositiveInt(routeParts[3]);
+        if (!accId) {
+          return jsonResponse(request, { error: 'Invalid account ID.' }, 400, { noStore: true });
+        }
+
+        if (method === 'PATCH') {
+          const parsed = await readJsonBody(request, MAX_JSON_BYTES);
+          if (parsed.error) {
+            return jsonResponse(request, { error: parsed.error }, parsed.status, { noStore: true });
+          }
+          const b = parsed.data;
+          const sets = [];
+          const vals = [];
+          const allowedTiers = new Set(['VIP', 'Repeat', 'Active', 'At-Risk', 'Dormant', 'Prospect']);
+          if (b.custom_tags !== undefined) {
+            sets.push('custom_tags = ?');
+            vals.push(cleanSingleLine(b.custom_tags, 300));
+          }
+          if (b.assigned_rep !== undefined) {
+            sets.push('assigned_rep = ?');
+            vals.push(cleanSingleLine(b.assigned_rep, 120));
+          }
+          if (b.preferred_branch !== undefined) {
+            sets.push('preferred_branch = ?');
+            vals.push(cleanSingleLine(b.preferred_branch, 60));
+          }
+          if (b.tier !== undefined && allowedTiers.has(b.tier)) {
+            sets.push('tier = ?');
+            vals.push(b.tier);
+          }
+          if (b.phone !== undefined) {
+            sets.push('phone = ?');
+            vals.push(cleanSingleLine(b.phone, 60));
+          }
+          if (b.email !== undefined) {
+            sets.push('email = ?');
+            vals.push(cleanSingleLine(b.email, 200).toLowerCase());
+          }
+          if (!sets.length) {
+            return jsonResponse(request, { error: 'No editable fields provided.' }, 400, { noStore: true });
+          }
+          sets.push("updated_at = datetime('now')");
+          vals.push(accId);
+          await db.prepare(`UPDATE crm_accounts SET ${sets.join(', ')} WHERE id = ?`).bind(...vals).run();
+          return jsonResponse(request, { ok: true }, 200, { noStore: true });
+        }
+
+        if (method === 'DELETE') {
+          const existing = await db.prepare('SELECT source FROM crm_accounts WHERE id = ?').bind(accId).first();
+          if (!existing) {
+            return jsonResponse(request, { error: 'Account not found.' }, 404, { noStore: true });
+          }
+          if (String(existing.source || '').startsWith('ezrentout_')) {
+            return jsonResponse(
+              request,
+              { error: 'EZRentOut-synced accounts are read-only mirrors and cannot be deleted locally.' },
+              400,
+              { noStore: true }
+            );
+          }
+          await db.prepare('DELETE FROM crm_accounts WHERE id = ?').bind(accId).run();
+          return jsonResponse(request, { ok: true }, 200, { noStore: true });
+        }
+      }
+
+      // POST /api/admin/crm/deals
+      if (route === 'admin/crm/deals' && method === 'POST') {
+        const parsed = await readJsonBody(request, MAX_JSON_BYTES);
+        if (parsed.error) {
+          return jsonResponse(request, { error: parsed.error }, parsed.status, { noStore: true });
+        }
+        const b = parsed.data;
+        const title = cleanSingleLine(b.title || '', 180);
+        if (!title) {
+          return jsonResponse(request, { error: 'Deal title is required.' }, 400, { noStore: true });
+        }
+        const allowedStages = new Set(['New Lead', 'Qualified', 'Quoted', 'Negotiating', 'Booked / Won', 'Lost']);
+        const stage = allowedStages.has(b.stage) ? b.stage : 'New Lead';
+
+        const info = await db
+          .prepare(`
+            INSERT INTO crm_deals (
+              title, account_id, lead_id, contact_name, company_name, email, phone,
+              stage, estimated_value, equipment_interest, branch, assigned_to,
+              expected_close_date, source, notes, created_by
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `)
+          .bind(
+            title,
+            parsePositiveInt(b.account_id),
+            parsePositiveInt(b.lead_id),
+            cleanSingleLine(b.contact_name || '', 120),
+            cleanSingleLine(b.company_name || '', 160),
+            cleanSingleLine(b.email || '', 200).toLowerCase(),
+            cleanSingleLine(b.phone || '', 60),
+            stage,
+            Math.max(0, parseNum(b.estimated_value) || 0),
+            cleanSingleLine(b.equipment_interest || '', 200),
+            cleanSingleLine(b.branch || 'Manchester', 60),
+            cleanSingleLine(b.assigned_to || adminUser.email, 120),
+            cleanSingleLine(b.expected_close_date || '', 30),
+            cleanSingleLine(b.source || 'Website', 60),
+            cleanStr(b.notes || '', 2000),
+            adminUser.email
+          )
+          .run();
+
+        return jsonResponse(request, { ok: true, id: info?.meta?.last_row_id || null }, 200, { noStore: true });
+      }
+
+      // PATCH or DELETE /api/admin/crm/deals/:id
+      if (routeParts[0] === 'admin' && routeParts[1] === 'crm' && routeParts[2] === 'deals' && routeParts[3]) {
+        const dealId = parsePositiveInt(routeParts[3]);
+        if (!dealId) {
+          return jsonResponse(request, { error: 'Invalid deal ID.' }, 400, { noStore: true });
+        }
+
+        if (method === 'PATCH') {
+          const parsed = await readJsonBody(request, MAX_JSON_BYTES);
+          if (parsed.error) {
+            return jsonResponse(request, { error: parsed.error }, parsed.status, { noStore: true });
+          }
+          const b = parsed.data;
+          const allowedStages = new Set(['New Lead', 'Qualified', 'Quoted', 'Negotiating', 'Booked / Won', 'Lost']);
+          const sets = [];
+          const vals = [];
+          if (b.title !== undefined && cleanSingleLine(b.title, 180)) {
+            sets.push('title = ?');
+            vals.push(cleanSingleLine(b.title, 180));
+          }
+          if (b.stage !== undefined && allowedStages.has(b.stage)) {
+            sets.push('stage = ?');
+            vals.push(b.stage);
+          }
+          if (b.estimated_value !== undefined) {
+            sets.push('estimated_value = ?');
+            vals.push(Math.max(0, parseNum(b.estimated_value) || 0));
+          }
+          if (b.equipment_interest !== undefined) {
+            sets.push('equipment_interest = ?');
+            vals.push(cleanSingleLine(b.equipment_interest, 200));
+          }
+          if (b.branch !== undefined) {
+            sets.push('branch = ?');
+            vals.push(cleanSingleLine(b.branch, 60));
+          }
+          if (b.assigned_to !== undefined) {
+            sets.push('assigned_to = ?');
+            vals.push(cleanSingleLine(b.assigned_to, 120));
+          }
+          if (b.expected_close_date !== undefined) {
+            sets.push('expected_close_date = ?');
+            vals.push(cleanSingleLine(b.expected_close_date, 30));
+          }
+          if (b.notes !== undefined) {
+            sets.push('notes = ?');
+            vals.push(cleanStr(b.notes, 2000));
+          }
+          if (!sets.length) {
+            return jsonResponse(request, { error: 'No updatable deal fields provided.' }, 400, { noStore: true });
+          }
+          sets.push("updated_at = datetime('now')");
+          vals.push(dealId);
+          await db.prepare(`UPDATE crm_deals SET ${sets.join(', ')} WHERE id = ?`).bind(...vals).run();
+          return jsonResponse(request, { ok: true }, 200, { noStore: true });
+        }
+
+        if (method === 'DELETE') {
+          await db.prepare('DELETE FROM crm_deals WHERE id = ?').bind(dealId).run();
+          return jsonResponse(request, { ok: true }, 200, { noStore: true });
+        }
+      }
+
+      // POST /api/admin/crm/notes (internal CRM activity log)
+      if (route === 'admin/crm/notes' && method === 'POST') {
+        const parsed = await readJsonBody(request, MAX_JSON_BYTES);
+        if (parsed.error) {
+          return jsonResponse(request, { error: parsed.error }, parsed.status, { noStore: true });
+        }
+        const b = parsed.data;
+        const bodyText = cleanStr(b.body || '', 3000);
+        if (!bodyText) {
+          return jsonResponse(request, { error: 'Note text is required.' }, 400, { noStore: true });
+        }
+        const allowedAct = new Set(['Note', 'Call', 'Email', 'Site Visit', 'Quote Sent', 'SMS']);
+        const activityType = allowedAct.has(b.activity_type) ? b.activity_type : 'Note';
+
+        const info = await db
+          .prepare(`
+            INSERT INTO crm_notes (account_id, deal_id, lead_id, activity_type, body, author_email, author_name)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+          `)
+          .bind(
+            parsePositiveInt(b.account_id),
+            parsePositiveInt(b.deal_id),
+            parsePositiveInt(b.lead_id),
+            activityType,
+            bodyText,
+            adminUser.email,
+            adminUser.name || adminUser.email
+          )
+          .run();
+
+        return jsonResponse(request, { ok: true, id: info?.meta?.last_row_id || null }, 200, { noStore: true });
+      }
+
+      // DELETE /api/admin/crm/notes/:id
+      if (routeParts[0] === 'admin' && routeParts[1] === 'crm' && routeParts[2] === 'notes' && routeParts[3] && method === 'DELETE') {
+        const noteId = parsePositiveInt(routeParts[3]);
+        if (!noteId) {
+          return jsonResponse(request, { error: 'Invalid note ID.' }, 400, { noStore: true });
+        }
+        await db.prepare('DELETE FROM crm_notes WHERE id = ?').bind(noteId).run();
+        return jsonResponse(request, { ok: true }, 200, { noStore: true });
+      }
+
+      // POST /api/admin/crm/tasks (internal follow-up task)
+      if (route === 'admin/crm/tasks' && method === 'POST') {
+        const parsed = await readJsonBody(request, MAX_JSON_BYTES);
+        if (parsed.error) {
+          return jsonResponse(request, { error: parsed.error }, parsed.status, { noStore: true });
+        }
+        const b = parsed.data;
+        const title = cleanSingleLine(b.title || '', 200);
+        if (!title) {
+          return jsonResponse(request, { error: 'Task title is required.' }, 400, { noStore: true });
+        }
+        const allowedPrio = new Set(['High', 'Normal', 'Low']);
+        const priority = allowedPrio.has(b.priority) ? b.priority : 'Normal';
+
+        const info = await db
+          .prepare(`
+            INSERT INTO crm_tasks (
+              title, account_id, deal_id, lead_id, due_date, priority, status, assigned_to, notes, created_by
+            ) VALUES (?, ?, ?, ?, ?, ?, 'Open', ?, ?, ?)
+          `)
+          .bind(
+            title,
+            parsePositiveInt(b.account_id),
+            parsePositiveInt(b.deal_id),
+            parsePositiveInt(b.lead_id),
+            cleanSingleLine(b.due_date || '', 30),
+            priority,
+            cleanSingleLine(b.assigned_to || adminUser.email, 120),
+            cleanStr(b.notes || '', 1500),
+            adminUser.email
+          )
+          .run();
+
+        return jsonResponse(request, { ok: true, id: info?.meta?.last_row_id || null }, 200, { noStore: true });
+      }
+
+      // PATCH or DELETE /api/admin/crm/tasks/:id
+      if (routeParts[0] === 'admin' && routeParts[1] === 'crm' && routeParts[2] === 'tasks' && routeParts[3]) {
+        const taskId = parsePositiveInt(routeParts[3]);
+        if (!taskId) {
+          return jsonResponse(request, { error: 'Invalid task ID.' }, 400, { noStore: true });
+        }
+
+        if (method === 'PATCH') {
+          const parsed = await readJsonBody(request, MAX_JSON_BYTES);
+          if (parsed.error) {
+            return jsonResponse(request, { error: parsed.error }, parsed.status, { noStore: true });
+          }
+          const b = parsed.data;
+          const sets = [];
+          const vals = [];
+          if (b.status === 'Open' || b.status === 'Completed') {
+            sets.push('status = ?');
+            vals.push(b.status);
+            sets.push(b.status === 'Completed' ? "completed_at = datetime('now')" : 'completed_at = NULL');
+          }
+          if (b.priority && ['High', 'Normal', 'Low'].includes(b.priority)) {
+            sets.push('priority = ?');
+            vals.push(b.priority);
+          }
+          if (b.due_date !== undefined) {
+            sets.push('due_date = ?');
+            vals.push(cleanSingleLine(b.due_date, 30));
+          }
+          if (b.assigned_to !== undefined) {
+            sets.push('assigned_to = ?');
+            vals.push(cleanSingleLine(b.assigned_to, 120));
+          }
+          if (b.title !== undefined && cleanSingleLine(b.title, 200)) {
+            sets.push('title = ?');
+            vals.push(cleanSingleLine(b.title, 200));
+          }
+          if (b.notes !== undefined) {
+            sets.push('notes = ?');
+            vals.push(cleanStr(b.notes, 1500));
+          }
+          if (!sets.length) {
+            return jsonResponse(request, { error: 'No updatable task fields provided.' }, 400, { noStore: true });
+          }
+          vals.push(taskId);
+          await db.prepare(`UPDATE crm_tasks SET ${sets.join(', ')} WHERE id = ?`).bind(...vals).run();
+          return jsonResponse(request, { ok: true }, 200, { noStore: true });
+        }
+
+        if (method === 'DELETE') {
+          await db.prepare('DELETE FROM crm_tasks WHERE id = ?').bind(taskId).run();
+          return jsonResponse(request, { ok: true }, 200, { noStore: true });
+        }
       }
 
       // POST /api/admin/regenerate-pdf
