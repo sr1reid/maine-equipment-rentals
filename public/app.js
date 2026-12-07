@@ -97,13 +97,20 @@ const state = {
   adminAnalytics: null,
   adminAnalyticsLoaded: false,
   adminAnalyticsRange: '30d',
+  adminWeeklyWindow: '12w',
+  adminWeeklyChartMode: 'revenue',
+  adminUnitTypeSort: 'revenue',
+  adminUnitTypeSegment: 'all',
+  adminUnitTypeChartMetric: 'revenue',
+  adminEzrSankeyView: 'fleet_util',
+  adminEzrSankeyMetric: 'revenue',
+  adminSecondarySankeyView: 'journey',
   adminSankeyWeight: 'units',
   adminSankeyRight: 'tier',
   adminFunnelMode: 'journey',
   adminCatBarMode: 'daily',
   adminDemandSubTab: 'units',
   adminAnalyticsPreview: false,
-  adminEzrSankeyMetric: 'revenue',
   adminEzrPreview: false,
   adminCrm: null,
   adminCrmLoaded: false,
@@ -2395,15 +2402,21 @@ async function triggerCrmEzrSync(root, triggerType = 'manual') {
     return;
   }
 
-  state.adminCrmSyncing = true;
-  state.adminCrmSyncProgress = { label: 'Connecting read-only to EZRentOut…', pct: 4 };
-  if (state.adminTab === 'crm') {
+  const rerenderActiveSyncTab = () => {
     const tabEl = document.getElementById('admin-tab-content');
-    if (tabEl) {
+    if (!tabEl) return;
+    if (state.adminTab === 'crm') {
       tabEl.innerHTML = renderAdminCrmTab();
       bindAdminCrmEvents(root);
+    } else if (state.adminTab === 'analytics') {
+      tabEl.innerHTML = renderAdminAnalyticsTab();
+      bindAdminAnalyticsEvents(root);
     }
-  }
+  };
+
+  state.adminCrmSyncing = true;
+  state.adminCrmSyncProgress = { label: 'Connecting read-only to EZRentOut…', pct: 4 };
+  rerenderActiveSyncTab();
 
   try {
     const result = await window.MERAdminCRM.runChunkedEzrSync(
@@ -2412,13 +2425,7 @@ async function triggerCrmEzrSync(root, triggerType = 'manual') {
         triggerType,
         onProgress: (prog) => {
           state.adminCrmSyncProgress = prog;
-          if (state.adminTab === 'crm') {
-            const tabEl = document.getElementById('admin-tab-content');
-            if (tabEl) {
-              tabEl.innerHTML = renderAdminCrmTab();
-              bindAdminCrmEvents(root);
-            }
-          }
+          rerenderActiveSyncTab();
         }
       }
     );
@@ -2437,7 +2444,7 @@ async function triggerCrmEzrSync(root, triggerType = 'manual') {
         `EZRentOut sync complete: ${totalPulled} accounts, ${result.counts.orders || 0} orders, ${result.counts.assets || 0} assets.`
       );
     } else {
-      if (state.adminTab === 'crm') renderAdminShell(root);
+      if (state.adminTab === 'crm' || state.adminTab === 'analytics') renderAdminShell(root);
       if (triggerType === 'manual') {
         showAdminToast((result && result.error) || 'EZRentOut sync failed.', true);
       }
@@ -2445,7 +2452,7 @@ async function triggerCrmEzrSync(root, triggerType = 'manual') {
   } catch {
     state.adminCrmSyncProgress = null;
     state.adminCrmSyncing = false;
-    if (state.adminTab === 'crm') renderAdminShell(root);
+    if (state.adminTab === 'crm' || state.adminTab === 'analytics') renderAdminShell(root);
     if (triggerType === 'manual') {
       showAdminToast('Network error during EZRentOut sync.', true);
     }
@@ -2685,6 +2692,10 @@ function bindAdminAnalyticsEvents(root) {
       state.adminTab = tab;
       if (tab === 'crm' && !state.adminCrmLoaded) await refreshAdminCrm();
       renderAdminShell(root);
+    },
+    triggerSync: async () => {
+      if (!state.adminCrmLoaded) await refreshAdminCrm();
+      await triggerCrmEzrSync(root, 'manual');
     },
     showToast: showAdminToast
   });

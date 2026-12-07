@@ -186,6 +186,31 @@ CREATE INDEX idx_crm_orders_account ON crm_orders(account_ezr_id);
 CREATE INDEX idx_crm_orders_status ON crm_orders(status);
 CREATE INDEX idx_crm_orders_start ON crm_orders(start_date);
 
+DROP TABLE IF EXISTS crm_order_items;
+CREATE TABLE crm_order_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ezr_order_id TEXT NOT NULL,
+  item_key TEXT NOT NULL,
+  asset_sequence_num TEXT,
+  ain TEXT,
+  asset_name TEXT NOT NULL,
+  unit_type TEXT NOT NULL DEFAULT 'Miscellaneous Items',
+  item_kind TEXT NOT NULL DEFAULT 'fixed_asset',
+  quantity REAL DEFAULT 1,
+  price REAL DEFAULT 0,
+  duration TEXT,
+  rate_text TEXT,
+  start_date TEXT,
+  location_name TEXT,
+  order_status TEXT,
+  synced_at TEXT DEFAULT (datetime('now')),
+  UNIQUE(ezr_order_id, item_key)
+);
+
+CREATE INDEX idx_crm_order_items_order ON crm_order_items(ezr_order_id);
+CREATE INDEX idx_crm_order_items_unit_type ON crm_order_items(unit_type);
+CREATE INDEX idx_crm_order_items_start ON crm_order_items(start_date);
+
 DROP TABLE IF EXISTS crm_ezr_assets;
 CREATE TABLE crm_ezr_assets (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -194,6 +219,7 @@ CREATE TABLE crm_ezr_assets (
   identifier TEXT,
   name TEXT NOT NULL,
   group_name TEXT,
+  unit_type TEXT,
   location_name TEXT,
   ezr_status TEXT,
   mapped_status TEXT DEFAULT 'Available',
@@ -206,6 +232,7 @@ CREATE TABLE crm_ezr_assets (
 
 CREATE INDEX idx_crm_ezr_assets_status ON crm_ezr_assets(mapped_status);
 CREATE INDEX idx_crm_ezr_assets_eq ON crm_ezr_assets(matched_equipment_id);
+CREATE INDEX idx_crm_ezr_assets_unit_type ON crm_ezr_assets(unit_type);
 
 DROP TABLE IF EXISTS crm_ezr_refs;
 CREATE TABLE crm_ezr_refs (

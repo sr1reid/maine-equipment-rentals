@@ -71,23 +71,25 @@
     const { adminFetch, state } = ctx;
     const steps = [
       { resource: 'locations', label: 'Locations & Yards' },
+      { resource: 'groups', label: 'Equipment Groups' },
       { resource: 'members', label: 'Staff Reps' },
+      { resource: 'assets', label: 'Fixed Assets & Live Status' },
       { resource: 'businesses', label: 'B2B Businesses' },
       { resource: 'contacts', label: 'Business Contacts' },
       { resource: 'customers', label: 'Individual Customers' },
-      { resource: 'orders', label: 'Rental Orders & History' },
-      { resource: 'assets', label: 'Fixed Assets & Live Status' },
+      { resource: 'orders', label: 'Rental Orders & Weekly History' },
       { resource: 'services', label: 'Maintenance & Service Tickets' }
     ];
 
     const counts = {
       locations: 0,
+      groups: 0,
       members: 0,
+      assets: 0,
       businesses: 0,
       contacts: 0,
       customers: 0,
       orders: 0,
-      assets: 0,
       services: 0
     };
     let rateLimitRemaining = '';
@@ -99,14 +101,14 @@
       let done = false;
       let guard = 0;
 
-      while (!done && guard < 40) {
+      while (!done && guard < 20) {
         guard += 1;
         if (onProgress) {
           onProgress({
             stepIndex: i + 1,
             totalSteps: steps.length + 1,
-            label: `Pulling ${step.label} (page ${page})…`,
-            pct: Math.round(((i + 0.35) / (steps.length + 1)) * 100)
+            label: `Pulling ${step.label} (page ${page}${counts[step.resource] ? ` · ${counts[step.resource]} synced` : ''})…`,
+            pct: Math.min(92, Math.round(((i + Math.min(0.85, guard * 0.12)) / (steps.length + 1)) * 100))
           });
         }
 
