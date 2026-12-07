@@ -110,6 +110,10 @@ const state = {
   adminFunnelMode: 'journey',
   adminCatBarMode: 'daily',
   adminDemandSubTab: 'units',
+  adminTrafficSubTab: 'channels',
+  adminUtmPreset: 'meta_paid',
+  adminUtmPath: '/',
+  adminUtmCampaign: '',
   adminAnalyticsPreview: false,
   adminEzrPreview: false,
   adminCrm: null,
@@ -153,25 +157,150 @@ function getAnalyticsSessionId() {
   }
 }
 
-function getAnalyticsReferrerSource() {
-  try {
-    const cached = sessionStorage.getItem('mer_ref_src');
-    if (cached) return cached;
-    const params = new URLSearchParams(window.location.search || '');
-    const utm = (params.get('utm_source') || '').toLowerCase();
-    const ref = (document.referrer || '').toLowerCase();
-    let src = 'Direct';
-    if (utm.includes('google') || ref.includes('google.')) src = 'Google';
-    else if (utm.includes('facebook') || utm === 'fb' || ref.includes('facebook.') || ref.includes('fb.com')) src = 'Facebook';
-    else if (utm.includes('instagram') || utm === 'ig' || ref.includes('instagram.')) src = 'Instagram';
-    else if (utm.includes('bing') || utm.includes('yahoo') || ref.includes('bing.') || ref.includes('yahoo.')) src = 'Bing/Yahoo';
-    else if (ref.includes('sr1companies.com')) src = 'SR1 Companies';
-    else if (ref && !ref.includes(window.location.hostname.toLowerCase())) src = 'Referral';
-    sessionStorage.setItem('mer_ref_src', src);
-    return src;
-  } catch {
-    return 'Direct';
+function classifyTrafficAttribution(searchStr, referrerUrl, currentHostname) {
+  const params = new URLSearchParams(searchStr || '');
+  const utmSource = (params.get('utm_source') || '').trim().toLowerCase();
+  const utmMedium = (params.get('utm_medium') || '').trim().toLowerCase();
+  const utmCampaign = (params.get('utm_campaign') || params.get('utm_id') || '').trim().slice(0, 120);
+
+  const hasGoogleClickId = Boolean(
+    params.get('gclid') || params.get('gbraid') || params.get('wbraid') || params.get('gad_source')
+  );
+  const hasFbClickId = Boolean(params.get('fbclid'));
+  const hasMsClickId = Boolean(params.get('msclkid'));
+  const hasMetaPaidIds = Boolean(
+    params.get('ad_id') ||
+      params.get('adset_id') ||
+      params.get('campaign_id') ||
+      params.get('fb_ad_id') ||
+      params.get('hsa_acc') ||
+      params.get('hsa_cam')
+  );
+
+  let referrerDomain = '';
+  if (referrerUrl) {
+    try {
+      const refHost = new URL(referrerUrl).hostname.toLowerCase().replace(/^www\./, '');
+      const curHost = String(currentHostname || '').toLowerCase().replace(/^www\./, '');
+      const isSelf =
+        !refHost ||
+        refHost === curHost ||
+        refHost.endsWith('.merbuild.com') ||
+        refHost === 'merbuild.com' ||
+        refHost.endsWith('.maineequipmentrentals.com') ||
+        refHost === 'maineequipmentrentals.com';
+      if (!isSelf) referrerDomain = refHost;
+    } catch {
+      referrerDomain = '';
+    }
   }
+
+  const paidMediumRe = /(paid|cpc|ppc|cpm|ads|sponsored|display|pmax|retargeting|paidsocial|paid_social|paid-social|social_paid|fb_ads|meta_ads|adwords|sem)/i;
+  const isPaidMedium = paidMediumRe.test(utmMedium);
+  const isMetaSource =
+    /^(facebook|fb|meta|instagram|ig|fb_ads|meta_ads|ig_ads|an|msg)$/i.test(utmSource) ||
+    utmSource.includes('facebook') ||
+    utmSource.includes('instagram') ||
+    utmSource === 'meta';
+  const isMetaDomain = /(^|\.)(facebook\.com|fb\.com|instagram\.com|threads\.net)$/i.test(referrerDomain);
+  const isGoogleSource = utmSource.includes('google') || utmSource === 'adwords';
+  const isGoogleDomain = /(^|\.)google\.[a-z.]+$/i.test(referrerDomain);
+  const isBingYahoo =
+    hasMsClickId ||
+    /bing|yahoo|duckduckgo/i.test(utmSource) ||
+    /(^|\.)(bing\.com|yahoo\.com|duckduckgo\.com)$/i.test(referrerDomain);
+  const isEmailSms =
+    /^(email|e-mail|newsletter|sms|text)$/i.test(utmMedium) ||
+    /^(email|newsletter|mailchimp|klaviyo|constantcontact|sms|podium)$/i.test(utmSource);
+  const isSr1 = utmSource.includes('sr1') || /(^|\.)sr1companies\.com$/i.test(referrerDomain);
+  const isOtherSocial =
+    /youtube|linkedin|tiktok|twitter|nextdoor|reddit|pinterest/i.test(utmSource) ||
+    /(^|\.)(youtube\.com|youtu\.be|linkedin\.com|lnkd\.in|tiktok\.com|twitter\.com|x\.com|t\.co|nextdoor\.com|reddit\.com|pinterest\.com)$/i.test(
+      referrerDomain
+    );
+
+  let source = 'Direct';
+  if (hasGoogleClickId || (isGoogleSource && isPaidMedium)) {
+    source = 'Google Paid';
+  } else if (
+    (isMetaSource && (isPaidMedium || /_ads$/i.test(utmSource) || hasMetaPaidIds)) ||
+    (hasFbClickId && (isPaidMedium || hasMetaPaidIds)) ||
+    (isMetaDomain && isPaidMedium)
+  ) {
+    source = 'Meta/FB Paid';
+  } else if (isMetaSource || hasFbClickId || isMetaDomain) {
+    source = 'Meta/FB Organic';
+  } else if (isGoogleSource || isGoogleDomain) {
+    source = 'Google Organic';
+  } else if (isBingYahoo) {
+    source = 'Bing/Yahoo';
+  } else if (isEmailSms) {
+    source = 'Email / SMS';
+  } else if (isSr1) {
+    source = 'SR1 Companies';
+  } else if (isOtherSocial) {
+    source = 'Other Social';
+  } else if (utmMedium === 'referral' || (utmSource && utmSource !== 'direct') || referrerDomain) {
+    source = 'Website Referral';
+  }
+
+  return {
+    source,
+    domain: referrerDomain,
+    utm_source: utmSource.slice(0, 80),
+    utm_medium: utmMedium.slice(0, 80),
+    utm_campaign: utmCampaign
+  };
+}
+
+function getAnalyticsAttribution() {
+  const fallback = { source: 'Direct', domain: '', utm_source: '', utm_medium: '', utm_campaign: '' };
+  try {
+    const searchStr = window.location.search || '';
+    const params = new URLSearchParams(searchStr);
+    const hasFreshCampaignParams = Boolean(
+      params.get('utm_source') ||
+        params.get('utm_medium') ||
+        params.get('utm_campaign') ||
+        params.get('gclid') ||
+        params.get('gbraid') ||
+        params.get('wbraid') ||
+        params.get('gad_source') ||
+        params.get('fbclid') ||
+        params.get('msclkid') ||
+        params.get('ad_id') ||
+        params.get('campaign_id')
+    );
+
+    let cached = null;
+    const rawCached = sessionStorage.getItem('mer_attr_v2');
+    if (rawCached) {
+      try {
+        cached = JSON.parse(rawCached);
+      } catch {
+        cached = null;
+      }
+    }
+
+    const fresh = classifyTrafficAttribution(searchStr, document.referrer || '', window.location.hostname || '');
+
+    // Always capture fresh ad/UTM campaign arrivals, or upgrade from Direct when external referrer arrives
+    if (
+      !cached ||
+      hasFreshCampaignParams ||
+      (cached.source === 'Direct' && fresh.source !== 'Direct')
+    ) {
+      sessionStorage.setItem('mer_attr_v2', JSON.stringify(fresh));
+      return fresh;
+    }
+    return cached;
+  } catch {
+    return fallback;
+  }
+}
+
+function getAnalyticsReferrerSource() {
+  return getAnalyticsAttribution().source;
 }
 
 function getAnalyticsDeviceType() {
@@ -185,6 +314,7 @@ function trackAnalyticsEvent(eventType, details = {}) {
   try {
     const curPath = (window.location.pathname || '/').toLowerCase();
     if (curPath.startsWith('/admin')) return;
+    const attr = getAnalyticsAttribution();
     const payload = JSON.stringify({
       session_id: getAnalyticsSessionId(),
       event_type: eventType,
@@ -193,7 +323,11 @@ function trackAnalyticsEvent(eventType, details = {}) {
       equipment_id: details.equipment_id || null,
       equipment_title: details.equipment_title || '',
       label: details.label || '',
-      referrer_source: getAnalyticsReferrerSource(),
+      referrer_source: attr.source,
+      referrer_domain: attr.domain,
+      utm_source: attr.utm_source,
+      utm_medium: attr.utm_medium,
+      utm_campaign: attr.utm_campaign,
       device_type: getAnalyticsDeviceType()
     });
     if (details.useBeacon && navigator.sendBeacon) {
@@ -2326,6 +2460,10 @@ function bindStandardForm(formId, defaultLeadType, onSuccess) {
     const payload = Object.fromEntries(fd.entries());
     payload.lead_type = payload.lead_type || defaultLeadType;
     payload.newsletter_opt_in = fd.get('newsletter_opt_in') ? 1 : 0;
+    const attr = getAnalyticsAttribution();
+    payload.referrer_source = attr.source;
+    payload.referrer_domain = attr.domain;
+    payload.utm_campaign = attr.utm_campaign;
 
     // Collect career interests checkboxes if present
     const interests = fd.getAll('interest');
@@ -5262,7 +5400,7 @@ function renderAdminLeadsTab() {
             <thead>
               <tr>
                 <th>ID / Date</th>
-                <th>Type</th>
+                <th>Type / Source</th>
                 <th>Customer</th>
                 <th>Branch</th>
                 <th>Equipment / Dates</th>
@@ -5278,7 +5416,13 @@ function renderAdminLeadsTab() {
                     <strong>#${escapeHtml(l.id)}</strong><br/>
                     <span style="font-size:11.5px;color:#64748b;">${escapeHtml(l.created_at || '')}</span>
                   </td>
-                  <td><span class="admin-cat-chip" style="text-transform:uppercase;">${escapeHtml(l.lead_type)}</span></td>
+                  <td>
+                    <span class="admin-cat-chip" style="text-transform:uppercase;">${escapeHtml(l.lead_type)}</span>
+                    <div style="margin-top:4px;font-size:11.5px;font-weight:700;color:#1e3a5f;">
+                      ${escapeHtml(l.referrer_source || 'Direct')}
+                    </div>
+                    ${l.utm_campaign ? `<div style="font-size:11px;color:#64748b;" title="Campaign">${escapeHtml(l.utm_campaign)}</div>` : (l.referrer_domain ? `<div style="font-size:11px;color:#64748b;">${escapeHtml(l.referrer_domain)}</div>` : '')}
+                  </td>
                   <td>
                     <strong>${escapeHtml(l.first_name)} ${escapeHtml(l.last_name)}</strong><br/>
                     <a href="mailto:${escapeHtml(l.email)}" style="color:#0284c7;font-weight:600;">${escapeHtml(l.email)}</a><br/>

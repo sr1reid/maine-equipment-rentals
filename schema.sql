@@ -68,6 +68,9 @@ CREATE TABLE leads (
   resume_data TEXT,
   comments TEXT,
   newsletter_opt_in INTEGER DEFAULT 0,
+  referrer_source TEXT DEFAULT 'Direct',
+  referrer_domain TEXT,
+  utm_campaign TEXT,
   status TEXT DEFAULT 'New', -- 'New', 'Contacted', 'Quoted', 'Booked', 'Archived'
   created_at TEXT DEFAULT (datetime('now'))
 );
@@ -130,6 +133,10 @@ CREATE TABLE analytics_events (
   equipment_title TEXT,
   label TEXT,
   referrer_source TEXT DEFAULT 'Direct',
+  referrer_domain TEXT,
+  utm_source TEXT,
+  utm_medium TEXT,
+  utm_campaign TEXT,
   device_type TEXT DEFAULT 'Desktop',
   created_at TEXT DEFAULT (datetime('now'))
 );
@@ -137,6 +144,7 @@ CREATE TABLE analytics_events (
 CREATE INDEX idx_analytics_created_at ON analytics_events(created_at);
 CREATE INDEX idx_analytics_event_type ON analytics_events(event_type);
 CREATE INDEX idx_analytics_session_id ON analytics_events(session_id);
+CREATE INDEX idx_analytics_referrer_source ON analytics_events(referrer_source);
 
 -- =========================================================
 -- CRM & READ-ONLY EZRENTOUT SYNC TABLES

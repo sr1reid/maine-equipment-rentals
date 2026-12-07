@@ -79,14 +79,62 @@ const ALLOWED_ANALYTICS_EVENTS = new Set([
 ]);
 const ALLOWED_REFERRER_SOURCES = new Set([
   'Direct',
-  'Google',
-  'Facebook',
-  'Instagram',
-  'Bing/Yahoo',
+  'Google Organic',
+  'Google Paid',
+  'Meta/FB Organic',
+  'Meta/FB Paid',
+  'Website Referral',
   'SR1 Companies',
-  'Referral'
+  'Bing/Yahoo',
+  'Email / SMS',
+  'Other Social'
 ]);
+const LEGACY_REFERRER_MAP = {
+  'Google': 'Google Organic',
+  'Facebook': 'Meta/FB Organic',
+  'Instagram': 'Meta/FB Organic',
+  'Referral': 'Website Referral'
+};
 const ALLOWED_DEVICE_TYPES = new Set(['Desktop', 'Mobile', 'Tablet']);
+
+function normalizeReferrerSource(raw) {
+  const s = cleanSingleLine(raw || 'Direct', 40);
+  if (ALLOWED_REFERRER_SOURCES.has(s)) return s;
+  if (LEGACY_REFERRER_MAP[s]) return LEGACY_REFERRER_MAP[s];
+  return 'Direct';
+}
+
+function sanitizeReferrerDomain(raw) {
+  let s = cleanSingleLine(raw || '', 120).toLowerCase();
+  if (!s) return null;
+  s = s.replace(/^https?:\/\//, '').split('/')[0].split('?')[0].split('#')[0].split(':')[0];
+  s = s.replace(/^www\./, '');
+  if (!s || !/^[a-z0-9.-]{2,120}$/.test(s) || !s.includes('.')) return null;
+  return s;
+}
+
+function getTrafficChannelGroup(source) {
+  switch (source) {
+    case 'Direct':
+      return 'Direct Entry';
+    case 'Google Paid':
+    case 'Meta/FB Paid':
+      return 'Paid Ads';
+    case 'Google Organic':
+    case 'Bing/Yahoo':
+      return 'Organic Search';
+    case 'Meta/FB Organic':
+    case 'Other Social':
+      return 'Organic Social';
+    case 'SR1 Companies':
+    case 'Website Referral':
+      return 'Referrals';
+    case 'Email / SMS':
+      return 'Email & SMS';
+    default:
+      return 'Direct Entry';
+  }
+}
 
 async function ensureAnalyticsTable(db) {
   await db
@@ -101,6 +149,10 @@ async function ensureAnalyticsTable(db) {
         equipment_title TEXT,
         label TEXT,
         referrer_source TEXT DEFAULT 'Direct',
+        referrer_domain TEXT,
+        utm_source TEXT,
+        utm_medium TEXT,
+        utm_campaign TEXT,
         device_type TEXT DEFAULT 'Desktop',
         created_at TEXT DEFAULT (datetime('now'))
       )
@@ -143,29 +195,90 @@ function buildAnalyticsPayload(events, range) {
   const unitViews = new Map();
   const searchCounts = new Map();
   const pageViews = new Map();
-  const referrerSessions = new Map();
   const deviceSessions = new Map();
 
   // Build continuous daily axis
   const rangeDays = range === '7d' ? 7 : range === '90d' ? 90 : range === 'all' ? 30 : 30;
   const todayUtc = new Date();
   todayUtc.setUTCHours(0, 0, 0, 0);
+  const makeDailyBucket = (iso) => ({
+    date: iso,
+    pageviews: 0,
+    sessions: new Set(),
+    actions: 0,
+    chDirect: new Set(),
+    chGoogleOrganic: new Set(),
+    chGooglePaid: new Set(),
+    chMetaPaid: new Set(),
+    chMetaOrganic: new Set(),
+    chReferral: new Set(),
+    chOther: new Set()
+  });
   for (let i = rangeDays - 1; i >= 0; i--) {
     const d = new Date(todayUtc.getTime() - i * 86400000);
     const iso = d.toISOString().slice(0, 10);
-    dailyMap.set(iso, { date: iso, pageviews: 0, sessions: new Set(), actions: 0 });
+    dailyMap.set(iso, makeDailyBucket(iso));
   }
 
   for (const ev of events) {
     const sid = ev.session_id || 'anon';
+    const normSource = normalizeReferrerSource(ev.referrer_source);
+    const normDomain = sanitizeReferrerDomain(ev.referrer_domain || '');
+    const normUtmSource = cleanSingleLine(ev.utm_source || '', 80).toLowerCase() || '';
+    const normUtmMedium = cleanSingleLine(ev.utm_medium || '', 80).toLowerCase() || '';
+    const normUtmCampaign = cleanSingleLine(ev.utm_campaign || '', 120) || '';
+
+    let sess = sessionMap.get(sid);
+    if (!sess) {
+      sess = {
+        source: normSource,
+        domain: normDomain || '',
+        utmSource: normUtmSource,
+        utmMedium: normUtmMedium,
+        utmCampaign: normUtmCampaign,
+        device: ALLOWED_DEVICE_TYPES.has(ev.device_type) ? ev.device_type : 'Desktop',
+        landing: null,
+        category: null,
+        pageviews: 0,
+        unitViews: 0,
+        phoneClicks: 0,
+        priceSheetClicks: 0,
+        leadOpens: 0,
+        leadSubmits: 0,
+        highIntent: false,
+        converted: false,
+        outcomeRank: 0,
+        outcome: 'Catalog Browse'
+      };
+      sessionMap.set(sid, sess);
+      deviceSessions.set(sess.device, (deviceSessions.get(sess.device) || 0) + 1);
+    } else {
+      // Upgrade session attribution if a later event in the same session has a non-Direct campaign/referrer
+      if (sess.source === 'Direct' && normSource !== 'Direct') {
+        sess.source = normSource;
+      }
+      if (!sess.domain && normDomain) sess.domain = normDomain;
+      if (!sess.utmSource && normUtmSource) sess.utmSource = normUtmSource;
+      if (!sess.utmMedium && normUtmMedium) sess.utmMedium = normUtmMedium;
+      if (!sess.utmCampaign && normUtmCampaign) sess.utmCampaign = normUtmCampaign;
+    }
+
     const dayKey = String(ev.created_at || '').slice(0, 10);
     if (dayKey) {
       if (!dailyMap.has(dayKey) && range === 'all') {
-        dailyMap.set(dayKey, { date: dayKey, pageviews: 0, sessions: new Set(), actions: 0 });
+        dailyMap.set(dayKey, makeDailyBucket(dayKey));
       }
       const bucket = dailyMap.get(dayKey);
       if (bucket) {
         bucket.sessions.add(sid);
+        if (sess.source === 'Direct') bucket.chDirect.add(sid);
+        else if (sess.source === 'Google Organic') bucket.chGoogleOrganic.add(sid);
+        else if (sess.source === 'Google Paid') bucket.chGooglePaid.add(sid);
+        else if (sess.source === 'Meta/FB Paid') bucket.chMetaPaid.add(sid);
+        else if (sess.source === 'Meta/FB Organic') bucket.chMetaOrganic.add(sid);
+        else if (sess.source === 'Website Referral' || sess.source === 'SR1 Companies') bucket.chReferral.add(sid);
+        else bucket.chOther.add(sid);
+
         if (ev.event_type === 'pageview') bucket.pageviews += 1;
         if (
           ev.event_type === 'unit_view' ||
@@ -177,21 +290,6 @@ function buildAnalyticsPayload(events, range) {
           bucket.actions += 1;
         }
       }
-    }
-
-    let sess = sessionMap.get(sid);
-    if (!sess) {
-      sess = {
-        source: ALLOWED_REFERRER_SOURCES.has(ev.referrer_source) ? ev.referrer_source : 'Direct',
-        device: ALLOWED_DEVICE_TYPES.has(ev.device_type) ? ev.device_type : 'Desktop',
-        landing: null,
-        category: null,
-        outcomeRank: 0,
-        outcome: 'Catalog Browse'
-      };
-      sessionMap.set(sid, sess);
-      referrerSessions.set(sess.source, (referrerSessions.get(sess.source) || 0) + 1);
-      deviceSessions.set(sess.device, (deviceSessions.get(sess.device) || 0) + 1);
     }
 
     if (!sess.landing && ev.path) {
@@ -211,6 +309,7 @@ function buildAnalyticsPayload(events, range) {
     switch (ev.event_type) {
       case 'pageview': {
         summary.pageviews += 1;
+        sess.pageviews += 1;
         const normPath = (ev.path || '/').split('?')[0] || '/';
         pageViews.set(normPath, (pageViews.get(normPath) || 0) + 1);
         break;
@@ -226,6 +325,8 @@ function buildAnalyticsPayload(events, range) {
       case 'unit_view': {
         summary.unitViews += 1;
         summary.highIntentActions += 1;
+        sess.unitViews += 1;
+        sess.highIntent = true;
         promoteOutcome(1, 'Unit Deep Dive');
         if (ev.equipment_id) {
           const prev = unitViews.get(ev.equipment_id) || {
@@ -253,12 +354,17 @@ function buildAnalyticsPayload(events, range) {
       case 'price_sheet_click': {
         summary.priceSheetClicks += 1;
         summary.highIntentActions += 1;
+        sess.priceSheetClicks += 1;
+        sess.highIntent = true;
         promoteOutcome(2, 'Price Sheet PDF');
         break;
       }
       case 'phone_click': {
         summary.phoneClicks += 1;
         summary.highIntentActions += 1;
+        sess.phoneClicks += 1;
+        sess.highIntent = true;
+        sess.converted = true;
         const lbl = String(ev.label || '').toLowerCase();
         if (lbl.includes('hermon') || lbl.includes('605')) {
           summary.hermonCalls += 1;
@@ -271,12 +377,17 @@ function buildAnalyticsPayload(events, range) {
       case 'lead_open': {
         summary.leadOpens += 1;
         summary.highIntentActions += 1;
+        sess.leadOpens += 1;
+        sess.highIntent = true;
         promoteOutcome(3, 'Availability Form');
         break;
       }
       case 'lead_submit': {
         summary.leadSubmits += 1;
         summary.highIntentActions += 1;
+        sess.leadSubmits += 1;
+        sess.highIntent = true;
+        sess.converted = true;
         promoteOutcome(5, 'Lead Submitted');
         break;
       }
@@ -286,6 +397,108 @@ function buildAnalyticsPayload(events, range) {
   }
 
   summary.uniqueSessions = sessionMap.size;
+  const totalSessionsBase = Math.max(1, sessionMap.size);
+
+  // Aggregate per-channel Traffic Source performance, Referring Domains, and UTM Campaigns
+  const sourceStatsMap = new Map();
+  const domainStatsMap = new Map();
+  const campaignStatsMap = new Map();
+
+  for (const s of sessionMap.values()) {
+    const src = s.source || 'Direct';
+    let st = sourceStatsMap.get(src);
+    if (!st) {
+      st = {
+        source: src,
+        channelGroup: getTrafficChannelGroup(src),
+        sessions: 0,
+        pageviews: 0,
+        unitViews: 0,
+        phoneClicks: 0,
+        priceSheetClicks: 0,
+        leadOpens: 0,
+        leadSubmits: 0,
+        highIntentSessions: 0,
+        convertedSessions: 0
+      };
+      sourceStatsMap.set(src, st);
+    }
+    st.sessions += 1;
+    st.pageviews += s.pageviews;
+    st.unitViews += s.unitViews;
+    st.phoneClicks += s.phoneClicks;
+    st.priceSheetClicks += s.priceSheetClicks;
+    st.leadOpens += s.leadOpens;
+    st.leadSubmits += s.leadSubmits;
+    if (s.highIntent) st.highIntentSessions += 1;
+    if (s.converted) st.convertedSessions += 1;
+
+    if (s.domain) {
+      const dKey = s.domain;
+      let dm = domainStatsMap.get(dKey);
+      if (!dm) {
+        dm = {
+          domain: dKey,
+          source: src,
+          sessions: 0,
+          highIntentSessions: 0,
+          phoneClicks: 0,
+          leadSubmits: 0
+        };
+        domainStatsMap.set(dKey, dm);
+      }
+      dm.sessions += 1;
+      if (s.highIntent) dm.highIntentSessions += 1;
+      dm.phoneClicks += s.phoneClicks;
+      dm.leadSubmits += s.leadSubmits;
+    }
+
+    if (s.utmCampaign) {
+      const cKey = `${s.utmCampaign}|||${src}`;
+      let cm = campaignStatsMap.get(cKey);
+      if (!cm) {
+        cm = {
+          campaign: s.utmCampaign,
+          source: src,
+          utmSource: s.utmSource || '',
+          utmMedium: s.utmMedium || '',
+          sessions: 0,
+          highIntentSessions: 0,
+          phoneClicks: 0,
+          leadSubmits: 0,
+          convertedSessions: 0
+        };
+        campaignStatsMap.set(cKey, cm);
+      }
+      cm.sessions += 1;
+      if (s.highIntent) cm.highIntentSessions += 1;
+      cm.phoneClicks += s.phoneClicks;
+      cm.leadSubmits += s.leadSubmits;
+      if (s.converted) cm.convertedSessions += 1;
+    }
+  }
+
+  const trafficSources = Array.from(sourceStatsMap.values())
+    .map((st) => ({
+      ...st,
+      sharePct: Number(((st.sessions / totalSessionsBase) * 100).toFixed(1)),
+      pagesPerSession: Number((st.pageviews / Math.max(1, st.sessions)).toFixed(1)),
+      intentRatePct: Number(((st.highIntentSessions / Math.max(1, st.sessions)) * 100).toFixed(1)),
+      conversionRatePct: Number(((st.convertedSessions / Math.max(1, st.sessions)) * 100).toFixed(1))
+    }))
+    .sort((a, b) => b.sessions - a.sessions);
+
+  const topReferrerDomains = Array.from(domainStatsMap.values())
+    .sort((a, b) => b.sessions - a.sessions)
+    .slice(0, 15);
+
+  const topCampaigns = Array.from(campaignStatsMap.values())
+    .map((cm) => ({
+      ...cm,
+      conversionRatePct: Number(((cm.convertedSessions / Math.max(1, cm.sessions)) * 100).toFixed(1))
+    }))
+    .sort((a, b) => b.sessions - a.sessions)
+    .slice(0, 15);
 
   // Build 4-stage visitor journey Sankey links from real sessions
   const catSessionCounts = new Map();
@@ -301,9 +514,31 @@ function buildAnalyticsPayload(events, range) {
       .map(([k]) => k)
   );
 
+  // Build top sub-sources (campaign or referring domain) for Channel Attribution Sankey
+  const subSourceCounts = new Map();
+  const getSessionSubSource = (s) => {
+    if (s.utmCampaign) return `Camp: ${s.utmCampaign.slice(0, 22)}`;
+    if (s.domain) return s.domain;
+    if (s.source === 'Direct') return 'Direct URL / Bookmark';
+    return s.source;
+  };
+  for (const s of sessionMap.values()) {
+    const sub = getSessionSubSource(s);
+    subSourceCounts.set(sub, (subSourceCounts.get(sub) || 0) + 1);
+  }
+  const topSubSources = new Set(
+    Array.from(subSourceCounts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 8)
+      .map(([k]) => k)
+  );
+
   const flow01 = new Map();
   const flow12 = new Map();
   const flow23 = new Map();
+  const srcFlow01 = new Map();
+  const srcFlow12 = new Map();
+  const srcFlow23 = new Map();
   const bump = (map, a, b) => {
     const key = `${a}|||${b}`;
     map.set(key, (map.get(key) || 0) + 1);
@@ -311,12 +546,20 @@ function buildAnalyticsPayload(events, range) {
 
   for (const s of sessionMap.values()) {
     const src = s.source;
+    const grp = getTrafficChannelGroup(src);
+    const rawSub = getSessionSubSource(s);
+    const sub = topSubSources.has(rawSub) ? rawSub : 'Other Domains / Campaigns';
     const land = s.landing || 'Homepage';
     const focus = !s.category ? 'General Browse' : (topFocusCats.has(s.category) ? s.category : 'Other Equipment');
     const out = s.outcome;
+
     bump(flow01, src, land);
     bump(flow12, land, focus);
     bump(flow23, focus, out);
+
+    bump(srcFlow01, grp, src);
+    bump(srcFlow12, src, sub);
+    bump(srcFlow23, sub, out);
   }
 
   const toLinks = (map, srcPrefix, tgtPrefix) =>
@@ -332,7 +575,16 @@ function buildAnalyticsPayload(events, range) {
       date: d.date,
       pageviews: d.pageviews,
       sessions: d.sessions.size,
-      actions: d.actions
+      actions: d.actions,
+      channels: {
+        direct: d.chDirect.size,
+        googleOrganic: d.chGoogleOrganic.size,
+        googlePaid: d.chGooglePaid.size,
+        metaPaid: d.chMetaPaid.size,
+        metaOrganic: d.chMetaOrganic.size,
+        referral: d.chReferral.size,
+        other: d.chOther.size
+      }
     }));
 
   return {
@@ -340,9 +592,10 @@ function buildAnalyticsPayload(events, range) {
     generatedAt: new Date().toISOString(),
     summary,
     dailySeries,
-    referrers: Array.from(referrerSessions.entries())
-      .map(([source, sessions]) => ({ source, sessions }))
-      .sort((a, b) => b.sessions - a.sessions),
+    trafficSources,
+    topReferrerDomains,
+    topCampaigns,
+    referrers: trafficSources.map((t) => ({ source: t.source, sessions: t.sessions })),
     devices: Array.from(deviceSessions.entries())
       .map(([device, sessions]) => ({ device, sessions }))
       .sort((a, b) => b.sessions - a.sessions),
@@ -367,6 +620,14 @@ function buildAnalyticsPayload(events, range) {
         ...toLinks(flow01, 'src', 'land'),
         ...toLinks(flow12, 'land', 'focus'),
         ...toLinks(flow23, 'focus', 'out')
+      ]
+    },
+    sourceDetailSankey: {
+      sessions: sessionMap.size,
+      links: [
+        ...toLinks(srcFlow01, 'grp', 'src'),
+        ...toLinks(srcFlow12, 'src', 'sub'),
+        ...toLinks(srcFlow23, 'sub', 'out')
       ]
     }
   };
@@ -1245,8 +1506,11 @@ export async function onRequest(context) {
       const equipmentId = parsePositiveInt(b.equipment_id);
       const equipmentTitle = cleanSingleLine(b.equipment_title || '', 160) || null;
       const label = cleanSingleLine(b.label || '', 120) || null;
-      const rawSource = cleanSingleLine(b.referrer_source || 'Direct', 40);
-      const referrerSource = ALLOWED_REFERRER_SOURCES.has(rawSource) ? rawSource : 'Direct';
+      const referrerSource = normalizeReferrerSource(b.referrer_source || 'Direct');
+      const referrerDomain = sanitizeReferrerDomain(b.referrer_domain || '');
+      const utmSource = cleanSingleLine(b.utm_source || '', 80).toLowerCase() || null;
+      const utmMedium = cleanSingleLine(b.utm_medium || '', 80).toLowerCase() || null;
+      const utmCampaign = cleanSingleLine(b.utm_campaign || '', 120) || null;
       const rawDevice = cleanSingleLine(b.device_type || 'Desktop', 20);
       const deviceType = ALLOWED_DEVICE_TYPES.has(rawDevice) ? rawDevice : 'Desktop';
 
@@ -1255,8 +1519,9 @@ export async function onRequest(context) {
         .prepare(`
           INSERT INTO analytics_events (
             session_id, event_type, path, category, equipment_id,
-            equipment_title, label, referrer_source, device_type
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            equipment_title, label, referrer_source, referrer_domain,
+            utm_source, utm_medium, utm_campaign, device_type
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `)
         .bind(
           sessionId,
@@ -1267,6 +1532,10 @@ export async function onRequest(context) {
           equipmentTitle,
           label,
           referrerSource,
+          referrerDomain,
+          utmSource,
+          utmMedium,
+          utmCampaign,
           deviceType
         )
         .run();
@@ -1358,7 +1627,10 @@ export async function onRequest(context) {
         resume_filename: safeResumeFilename,
         resume_data: safeResumeData,
         comments: cleanStr(body.comments || '', 3000),
-        newsletter_opt_in: body.newsletter_opt_in ? 1 : 0
+        newsletter_opt_in: body.newsletter_opt_in ? 1 : 0,
+        referrer_source: normalizeReferrerSource(body.referrer_source || 'Direct'),
+        referrer_domain: sanitizeReferrerDomain(body.referrer_domain || ''),
+        utm_campaign: cleanSingleLine(body.utm_campaign || '', 120) || null
       };
 
       if (!lead.first_name || !lead.last_name || !lead.email) {
@@ -1375,8 +1647,9 @@ export async function onRequest(context) {
             email, phone, address, city, state, zip, location_preference,
             start_date, end_date, delivery_option, license_number, license_state,
             license_expiration, birthday, career_interests, resume_filename,
-            resume_data, comments, newsletter_opt_in, status
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'New')
+            resume_data, comments, newsletter_opt_in, referrer_source,
+            referrer_domain, utm_campaign, status
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'New')
         `)
         .bind(
           lead.lead_type,
@@ -1402,7 +1675,10 @@ export async function onRequest(context) {
           lead.resume_filename,
           lead.resume_data,
           lead.comments,
-          lead.newsletter_opt_in
+          lead.newsletter_opt_in,
+          lead.referrer_source,
+          lead.referrer_domain,
+          lead.utm_campaign
         )
         .run();
 
@@ -2380,7 +2656,8 @@ export async function onRequest(context) {
         if (range === 'all') {
           stmt = db.prepare(`
             SELECT session_id, event_type, path, category, equipment_id,
-                   equipment_title, label, referrer_source, device_type, created_at
+                   equipment_title, label, referrer_source, referrer_domain,
+                   utm_source, utm_medium, utm_campaign, device_type, created_at
             FROM analytics_events
             ORDER BY id ASC
             LIMIT 15000
@@ -2390,7 +2667,8 @@ export async function onRequest(context) {
           stmt = db
             .prepare(`
               SELECT session_id, event_type, path, category, equipment_id,
-                     equipment_title, label, referrer_source, device_type, created_at
+                     equipment_title, label, referrer_source, referrer_domain,
+                     utm_source, utm_medium, utm_campaign, device_type, created_at
               FROM analytics_events
               WHERE created_at >= datetime('now', ?)
               ORDER BY id ASC

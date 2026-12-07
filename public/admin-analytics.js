@@ -92,6 +92,76 @@
     '#15803d', '#b45309', '#0284c7', '#475569', '#dc2626', '#334155'
   ];
 
+  const TRAFFIC_SOURCE_COLORS = {
+    'Direct': '#1e3a5f',
+    'Google Organic': '#0f766e',
+    'Google Paid': '#15803d',
+    'Meta/FB Paid': '#c8102e',
+    'Meta/FB Organic': '#2563eb',
+    'Website Referral': '#d97706',
+    'SR1 Companies': '#7c3aed',
+    'Bing/Yahoo': '#0284c7',
+    'Email / SMS': '#0d9488',
+    'Other Social': '#64748b',
+    // Legacy aliases
+    'Google': '#0f766e',
+    'Facebook': '#2563eb',
+    'Instagram': '#2563eb',
+    'Referral': '#d97706'
+  };
+
+  const CHANNEL_GROUP_COLORS = {
+    'Paid Ads': '#c8102e',
+    'Organic Search': '#0f766e',
+    'Direct Entry': '#1e3a5f',
+    'Organic Social': '#2563eb',
+    'Referrals': '#d97706',
+    'Email & SMS': '#0d9488'
+  };
+
+  const UTM_PRESETS = {
+    meta_paid: {
+      label: 'Meta / Facebook Paid Ad',
+      utm_source: 'facebook',
+      utm_medium: 'paid_social',
+      defaultCampaign: 'spring_rental_ads',
+      channel: 'Meta/FB Paid',
+      tip: 'Use in Meta Ads Manager URL Parameters so paid clicks are cleanly separated from organic Facebook posts.'
+    },
+    meta_organic: {
+      label: 'Meta / Facebook Organic Post',
+      utm_source: 'facebook',
+      utm_medium: 'organic_social',
+      defaultCampaign: 'fb_page_post',
+      channel: 'Meta/FB Organic',
+      tip: 'Optional for Facebook/Instagram posts — organic clicks are also auto-detected via referrer and bare fbclid.'
+    },
+    google_paid: {
+      label: 'Google Ads (Paid Search / PMax)',
+      utm_source: 'google',
+      utm_medium: 'cpc',
+      defaultCampaign: 'maine_equipment_search',
+      channel: 'Google Paid',
+      tip: 'Google Ads auto-tagging (gclid) is already detected automatically; adding UTMs also logs the campaign name.'
+    },
+    email_sms: {
+      label: 'Email Newsletter / SMS Blast',
+      utm_source: 'newsletter',
+      utm_medium: 'email',
+      defaultCampaign: 'monthly_fleet_update',
+      channel: 'Email / SMS',
+      tip: 'Tag email or Podium SMS links so they do not fall into Direct traffic.'
+    },
+    partner_referral: {
+      label: 'Partner Website / Directory Link',
+      utm_source: 'partner_site',
+      utm_medium: 'referral',
+      defaultCampaign: 'local_directory',
+      channel: 'Website Referral',
+      tip: 'Most external links are auto-detected via referring domain; add UTMs to track specific listings or QR codes.'
+    }
+  };
+
   function getEquipmentSegment(category) {
     return SEGMENT_MAP[category] || 'Power, Air & Tools';
   }
@@ -1068,39 +1138,42 @@
 
     const sourceLinks = usePreview
       ? [
-          { source: 'src:Google', target: 'land:Homepage', sourceLabel: 'Google', targetLabel: 'Homepage', value: 142 },
-          { source: 'src:Google', target: 'land:Inventory Catalog', sourceLabel: 'Google', targetLabel: 'Inventory Catalog', value: 84 },
-          { source: 'src:Direct', target: 'land:Homepage', sourceLabel: 'Direct', targetLabel: 'Homepage', value: 78 },
-          { source: 'src:Direct', target: 'land:Price Sheet', sourceLabel: 'Direct', targetLabel: 'Price Sheet', value: 44 },
-          { source: 'src:Facebook', target: 'land:Homepage', sourceLabel: 'Facebook', targetLabel: 'Homepage', value: 46 },
-          { source: 'land:Homepage', target: 'focus:Excavators', sourceLabel: 'Homepage', targetLabel: 'Excavators', value: 112 },
-          { source: 'land:Homepage', target: 'focus:Compact Track Loaders', sourceLabel: 'Homepage', targetLabel: 'Compact Track Loaders', value: 74 },
-          { source: 'land:Homepage', target: 'focus:Trailers', sourceLabel: 'Homepage', targetLabel: 'Trailers', value: 80 },
-          { source: 'land:Inventory Catalog', target: 'focus:Excavators', sourceLabel: 'Inventory Catalog', targetLabel: 'Excavators', value: 52 },
-          { source: 'land:Inventory Catalog', target: 'focus:Boom Lifts (Self Propelled)', sourceLabel: 'Inventory Catalog', targetLabel: 'Boom Lifts (Self Propelled)', value: 32 },
-          { source: 'land:Price Sheet', target: 'focus:General Browse', sourceLabel: 'Price Sheet', targetLabel: 'General Browse', value: 44 },
-          { source: 'focus:Excavators', target: 'out:Lead Submitted', sourceLabel: 'Excavators', targetLabel: 'Lead Submitted', value: 44 },
-          { source: 'focus:Excavators', target: 'out:Phone Call Click', sourceLabel: 'Excavators', targetLabel: 'Phone Call Click', value: 56 },
-          { source: 'focus:Excavators', target: 'out:Unit Deep Dive', sourceLabel: 'Excavators', targetLabel: 'Unit Deep Dive', value: 64 },
-          { source: 'focus:Compact Track Loaders', target: 'out:Phone Call Click', sourceLabel: 'Compact Track Loaders', targetLabel: 'Phone Call Click', value: 34 },
-          { source: 'focus:Compact Track Loaders', target: 'out:Unit Deep Dive', sourceLabel: 'Compact Track Loaders', targetLabel: 'Unit Deep Dive', value: 40 },
-          { source: 'focus:Trailers', target: 'out:Phone Call Click', sourceLabel: 'Trailers', targetLabel: 'Phone Call Click', value: 38 },
-          { source: 'focus:Trailers', target: 'out:Unit Deep Dive', sourceLabel: 'Trailers', targetLabel: 'Unit Deep Dive', value: 42 },
-          { source: 'focus:Boom Lifts (Self Propelled)', target: 'out:Lead Submitted', sourceLabel: 'Boom Lifts (Self Propelled)', targetLabel: 'Lead Submitted', value: 14 },
-          { source: 'focus:Boom Lifts (Self Propelled)', target: 'out:Unit Deep Dive', sourceLabel: 'Boom Lifts (Self Propelled)', targetLabel: 'Unit Deep Dive', value: 18 },
-          { source: 'focus:General Browse', target: 'out:Price Sheet PDF', sourceLabel: 'General Browse', targetLabel: 'Price Sheet PDF', value: 44 }
+          { source: 'src:Google Organic', target: 'land:Homepage', sourceLabel: 'Google Organic', targetLabel: 'Homepage', value: 118 },
+          { source: 'src:Google Organic', target: 'land:Inventory Catalog', sourceLabel: 'Google Organic', targetLabel: 'Inventory Catalog', value: 64 },
+          { source: 'src:Google Paid', target: 'land:Inventory Catalog', sourceLabel: 'Google Paid', targetLabel: 'Inventory Catalog', value: 58 },
+          { source: 'src:Meta/FB Paid', target: 'land:Inventory Catalog', sourceLabel: 'Meta/FB Paid', targetLabel: 'Inventory Catalog', value: 52 },
+          { source: 'src:Meta/FB Paid', target: 'land:Homepage', sourceLabel: 'Meta/FB Paid', targetLabel: 'Homepage', value: 26 },
+          { source: 'src:Meta/FB Organic', target: 'land:Homepage', sourceLabel: 'Meta/FB Organic', targetLabel: 'Homepage', value: 38 },
+          { source: 'src:Direct', target: 'land:Homepage', sourceLabel: 'Direct', targetLabel: 'Homepage', value: 74 },
+          { source: 'src:Direct', target: 'land:Price Sheet', sourceLabel: 'Direct', targetLabel: 'Price Sheet', value: 42 },
+          { source: 'src:Website Referral', target: 'land:Homepage', sourceLabel: 'Website Referral', targetLabel: 'Homepage', value: 28 },
+          { source: 'src:SR1 Companies', target: 'land:Homepage', sourceLabel: 'SR1 Companies', targetLabel: 'Homepage', value: 22 },
+
+          { source: 'land:Homepage', target: 'focus:Excavators', sourceLabel: 'Homepage', targetLabel: 'Excavators', value: 108 },
+          { source: 'land:Homepage', target: 'focus:Mini Skid Steers', sourceLabel: 'Homepage', targetLabel: 'Mini Skid Steers', value: 76 },
+          { source: 'land:Homepage', target: 'focus:Compact Track Loaders', sourceLabel: 'Homepage', targetLabel: 'Compact Track Loaders', value: 64 },
+          { source: 'land:Homepage', target: 'focus:Trailers', sourceLabel: 'Homepage', targetLabel: 'Trailers', value: 58 },
+          { source: 'land:Inventory Catalog', target: 'focus:Excavators', sourceLabel: 'Inventory Catalog', targetLabel: 'Excavators', value: 74 },
+          { source: 'land:Inventory Catalog', target: 'focus:Mini Skid Steers', sourceLabel: 'Inventory Catalog', targetLabel: 'Mini Skid Steers', value: 56 },
+          { source: 'land:Inventory Catalog', target: 'focus:Boom Lifts (Self Propelled)', sourceLabel: 'Inventory Catalog', targetLabel: 'Boom Lifts (Self Propelled)', value: 44 },
+          { source: 'land:Price Sheet', target: 'focus:General Browse', sourceLabel: 'Price Sheet', targetLabel: 'General Browse', value: 42 },
+
+          { source: 'focus:Excavators', target: 'out:Lead Submitted', sourceLabel: 'Excavators', targetLabel: 'Lead Submitted', value: 48 },
+          { source: 'focus:Excavators', target: 'out:Phone Call Click', sourceLabel: 'Excavators', targetLabel: 'Phone Call Click', value: 62 },
+          { source: 'focus:Excavators', target: 'out:Unit Deep Dive', sourceLabel: 'Excavators', targetLabel: 'Unit Deep Dive', value: 72 },
+          { source: 'focus:Mini Skid Steers', target: 'out:Lead Submitted', sourceLabel: 'Mini Skid Steers', targetLabel: 'Lead Submitted', value: 34 },
+          { source: 'focus:Mini Skid Steers', target: 'out:Phone Call Click', sourceLabel: 'Mini Skid Steers', targetLabel: 'Phone Call Click', value: 44 },
+          { source: 'focus:Mini Skid Steers', target: 'out:Unit Deep Dive', sourceLabel: 'Mini Skid Steers', targetLabel: 'Unit Deep Dive', value: 54 },
+          { source: 'focus:Compact Track Loaders', target: 'out:Phone Call Click', sourceLabel: 'Compact Track Loaders', targetLabel: 'Phone Call Click', value: 28 },
+          { source: 'focus:Compact Track Loaders', target: 'out:Unit Deep Dive', sourceLabel: 'Compact Track Loaders', targetLabel: 'Unit Deep Dive', value: 36 },
+          { source: 'focus:Trailers', target: 'out:Phone Call Click', sourceLabel: 'Trailers', targetLabel: 'Phone Call Click', value: 24 },
+          { source: 'focus:Trailers', target: 'out:Unit Deep Dive', sourceLabel: 'Trailers', targetLabel: 'Unit Deep Dive', value: 34 },
+          { source: 'focus:Boom Lifts (Self Propelled)', target: 'out:Lead Submitted', sourceLabel: 'Boom Lifts (Self Propelled)', targetLabel: 'Lead Submitted', value: 18 },
+          { source: 'focus:Boom Lifts (Self Propelled)', target: 'out:Unit Deep Dive', sourceLabel: 'Boom Lifts (Self Propelled)', targetLabel: 'Unit Deep Dive', value: 26 },
+          { source: 'focus:General Browse', target: 'out:Price Sheet PDF', sourceLabel: 'General Browse', targetLabel: 'Price Sheet PDF', value: 42 }
         ]
       : rawLinks;
 
-    const srcColors = {
-      'Google': '#0f766e',
-      'Direct': '#1e3a5f',
-      'Facebook': '#2563eb',
-      'Instagram': '#d97706',
-      'SR1 Companies': '#c8102e',
-      'Bing/Yahoo': '#0284c7',
-      'Referral': '#475569'
-    };
     const outColors = {
       'Lead Submitted': '#15803d',
       'Phone Call Click': '#c8102e',
@@ -1118,7 +1191,7 @@
       let filterCategory = null;
       if (id.startsWith('src:')) {
         col = 0;
-        color = srcColors[label] || '#475569';
+        color = TRAFFIC_SOURCE_COLORS[label] || '#475569';
       } else if (id.startsWith('land:')) {
         col = 1;
         color = '#1e3a5f';
@@ -1152,22 +1225,119 @@
       unitSingular: 'session',
       unitPlural: 'sessions',
       width: 1040,
-      height: 430
+      height: 455
+    };
+  }
+
+  function buildSourceAttributionSankeyConfig(analyticsData, usePreview) {
+    const rawLinks =
+      !usePreview && analyticsData && analyticsData.sourceDetailSankey && analyticsData.sourceDetailSankey.links
+        ? analyticsData.sourceDetailSankey.links
+        : [];
+
+    const sourceLinks = usePreview
+      ? [
+          { source: 'grp:Organic Search', target: 'src:Google Organic', sourceLabel: 'Organic Search', targetLabel: 'Google Organic', value: 182 },
+          { source: 'grp:Paid Ads', target: 'src:Meta/FB Paid', sourceLabel: 'Paid Ads', targetLabel: 'Meta/FB Paid', value: 78 },
+          { source: 'grp:Paid Ads', target: 'src:Google Paid', sourceLabel: 'Paid Ads', targetLabel: 'Google Paid', value: 58 },
+          { source: 'grp:Direct Entry', target: 'src:Direct', sourceLabel: 'Direct Entry', targetLabel: 'Direct', value: 116 },
+          { source: 'grp:Organic Social', target: 'src:Meta/FB Organic', sourceLabel: 'Organic Social', targetLabel: 'Meta/FB Organic', value: 38 },
+          { source: 'grp:Referrals', target: 'src:Website Referral', sourceLabel: 'Referrals', targetLabel: 'Website Referral', value: 28 },
+          { source: 'grp:Referrals', target: 'src:SR1 Companies', sourceLabel: 'Referrals', targetLabel: 'SR1 Companies', value: 22 },
+
+          { source: 'src:Google Organic', target: 'sub:google.com', sourceLabel: 'Google Organic', targetLabel: 'google.com', value: 182 },
+          { source: 'src:Meta/FB Paid', target: 'sub:Camp: spring_excavators', sourceLabel: 'Meta/FB Paid', targetLabel: 'Camp: spring_excavators', value: 48 },
+          { source: 'src:Meta/FB Paid', target: 'sub:Camp: mini_skid_promo', sourceLabel: 'Meta/FB Paid', targetLabel: 'Camp: mini_skid_promo', value: 30 },
+          { source: 'src:Google Paid', target: 'sub:Camp: maine_rental_cpc', sourceLabel: 'Google Paid', targetLabel: 'Camp: maine_rental_cpc', value: 58 },
+          { source: 'src:Direct', target: 'sub:Direct URL / Bookmark', sourceLabel: 'Direct', targetLabel: 'Direct URL / Bookmark', value: 116 },
+          { source: 'src:Meta/FB Organic', target: 'sub:m.facebook.com', sourceLabel: 'Meta/FB Organic', targetLabel: 'm.facebook.com', value: 38 },
+          { source: 'src:Website Referral', target: 'sub:yelp.com', sourceLabel: 'Website Referral', targetLabel: 'yelp.com', value: 28 },
+          { source: 'src:SR1 Companies', target: 'sub:sr1companies.com', sourceLabel: 'SR1 Companies', targetLabel: 'sr1companies.com', value: 22 },
+
+          { source: 'sub:google.com', target: 'out:Phone Call Click', sourceLabel: 'google.com', targetLabel: 'Phone Call Click', value: 56 },
+          { source: 'sub:google.com', target: 'out:Lead Submitted', sourceLabel: 'google.com', targetLabel: 'Lead Submitted', value: 34 },
+          { source: 'sub:google.com', target: 'out:Unit Deep Dive', sourceLabel: 'google.com', targetLabel: 'Unit Deep Dive', value: 92 },
+          { source: 'sub:Camp: spring_excavators', target: 'out:Lead Submitted', sourceLabel: 'Camp: spring_excavators', targetLabel: 'Lead Submitted', value: 20 },
+          { source: 'sub:Camp: spring_excavators', target: 'out:Phone Call Click', sourceLabel: 'Camp: spring_excavators', targetLabel: 'Phone Call Click', value: 14 },
+          { source: 'sub:Camp: spring_excavators', target: 'out:Unit Deep Dive', sourceLabel: 'Camp: spring_excavators', targetLabel: 'Unit Deep Dive', value: 14 },
+          { source: 'sub:Camp: mini_skid_promo', target: 'out:Lead Submitted', sourceLabel: 'Camp: mini_skid_promo', targetLabel: 'Lead Submitted', value: 12 },
+          { source: 'sub:Camp: mini_skid_promo', target: 'out:Unit Deep Dive', sourceLabel: 'Camp: mini_skid_promo', targetLabel: 'Unit Deep Dive', value: 18 },
+          { source: 'sub:Camp: maine_rental_cpc', target: 'out:Phone Call Click', sourceLabel: 'Camp: maine_rental_cpc', targetLabel: 'Phone Call Click', value: 24 },
+          { source: 'sub:Camp: maine_rental_cpc', target: 'out:Lead Submitted', sourceLabel: 'Camp: maine_rental_cpc', targetLabel: 'Lead Submitted', value: 18 },
+          { source: 'sub:Camp: maine_rental_cpc', target: 'out:Unit Deep Dive', sourceLabel: 'Camp: maine_rental_cpc', targetLabel: 'Unit Deep Dive', value: 16 },
+          { source: 'sub:Direct URL / Bookmark', target: 'out:Price Sheet PDF', sourceLabel: 'Direct URL / Bookmark', targetLabel: 'Price Sheet PDF', value: 42 },
+          { source: 'sub:Direct URL / Bookmark', target: 'out:Phone Call Click', sourceLabel: 'Direct URL / Bookmark', targetLabel: 'Phone Call Click', value: 36 },
+          { source: 'sub:Direct URL / Bookmark', target: 'out:Unit Deep Dive', sourceLabel: 'Direct URL / Bookmark', targetLabel: 'Unit Deep Dive', value: 38 },
+          { source: 'sub:m.facebook.com', target: 'out:Unit Deep Dive', sourceLabel: 'm.facebook.com', targetLabel: 'Unit Deep Dive', value: 24 },
+          { source: 'sub:m.facebook.com', target: 'out:Phone Call Click', sourceLabel: 'm.facebook.com', targetLabel: 'Phone Call Click', value: 14 },
+          { source: 'sub:yelp.com', target: 'out:Phone Call Click', sourceLabel: 'yelp.com', targetLabel: 'Phone Call Click', value: 14 },
+          { source: 'sub:yelp.com', target: 'out:Lead Submitted', sourceLabel: 'yelp.com', targetLabel: 'Lead Submitted', value: 14 },
+          { source: 'sub:sr1companies.com', target: 'out:Unit Deep Dive', sourceLabel: 'sr1companies.com', targetLabel: 'Unit Deep Dive', value: 12 },
+          { source: 'sub:sr1companies.com', target: 'out:Lead Submitted', sourceLabel: 'sr1companies.com', targetLabel: 'Lead Submitted', value: 10 }
+        ]
+      : rawLinks;
+
+    const outColors = {
+      'Lead Submitted': '#15803d',
+      'Phone Call Click': '#c8102e',
+      'Availability Form': '#d97706',
+      'Price Sheet PDF': '#2563eb',
+      'Unit Deep Dive': '#0f766e',
+      'Catalog Browse': '#64748b'
+    };
+
+    const nodesMap = new Map();
+    const ensureNode = (id, label) => {
+      if (nodesMap.has(id)) return;
+      let col = 0;
+      let color = '#475569';
+      if (id.startsWith('grp:')) {
+        col = 0;
+        color = CHANNEL_GROUP_COLORS[label] || '#1e3a5f';
+      } else if (id.startsWith('src:')) {
+        col = 1;
+        color = TRAFFIC_SOURCE_COLORS[label] || '#475569';
+      } else if (id.startsWith('sub:')) {
+        col = 2;
+        color = label.startsWith('Camp:') ? '#c8102e' : label.includes('Direct') ? '#1e3a5f' : '#0f766e';
+      } else {
+        col = 3;
+        color = outColors[label] || '#64748b';
+      }
+      nodesMap.set(id, { id, label, col, color });
+    };
+
+    const links = sourceLinks.map((l) => {
+      ensureNode(l.source, l.sourceLabel || l.source.split(':').slice(1).join(':'));
+      ensureNode(l.target, l.targetLabel || l.target.split(':').slice(1).join(':'));
+      return { source: l.source, target: l.target, value: l.value };
+    });
+
+    return {
+      id: 'traffic-attribution',
+      columns: ['Channel Group', 'Traffic Source', 'Referring Domain / Campaign', 'Session Outcome'],
+      nodes: Array.from(nodesMap.values()),
+      links,
+      valueType: 'count',
+      unitSingular: 'session',
+      unitPlural: 'sessions',
+      width: 1040,
+      height: 455
     };
   }
 
   function buildLeadPipelineSankeyConfig(leads, usePreview) {
     const items = usePreview
       ? [
-          { lead_type: 'availability', location_preference: 'Manchester', status: 'Booked' },
-          { lead_type: 'availability', location_preference: 'Manchester', status: 'Booked' },
-          { lead_type: 'availability', location_preference: 'Manchester', status: 'Quoted' },
-          { lead_type: 'availability', location_preference: 'Hermon', status: 'Booked' },
-          { lead_type: 'availability', location_preference: 'Hermon', status: 'Contacted' },
-          { lead_type: 'reservation', location_preference: 'Manchester', status: 'Booked' },
-          { lead_type: 'reservation', location_preference: 'Hermon', status: 'Quoted' },
-          { lead_type: 'contact', location_preference: 'Manchester', status: 'Contacted' },
-          { lead_type: 'contact', location_preference: 'Hermon', status: 'New' }
+          { referrer_source: 'Google Organic', lead_type: 'availability', location_preference: 'Manchester', status: 'Booked' },
+          { referrer_source: 'Google Organic', lead_type: 'availability', location_preference: 'Manchester', status: 'Booked' },
+          { referrer_source: 'Google Paid', lead_type: 'availability', location_preference: 'Manchester', status: 'Quoted' },
+          { referrer_source: 'Meta/FB Paid', lead_type: 'availability', location_preference: 'Hermon', status: 'Booked' },
+          { referrer_source: 'Meta/FB Paid', lead_type: 'reservation', location_preference: 'Manchester', status: 'Booked' },
+          { referrer_source: 'Meta/FB Organic', lead_type: 'contact', location_preference: 'Hermon', status: 'Contacted' },
+          { referrer_source: 'Direct', lead_type: 'reservation', location_preference: 'Hermon', status: 'Quoted' },
+          { referrer_source: 'Website Referral', lead_type: 'contact', location_preference: 'Manchester', status: 'Contacted' },
+          { referrer_source: 'SR1 Companies', lead_type: 'availability', location_preference: 'Hermon', status: 'New' }
         ]
       : leads || [];
 
@@ -1209,19 +1379,23 @@
     };
 
     for (const l of items) {
+      const srcLabel = l.referrer_source || 'Direct';
       const tLabel = typeLabels[(l.lead_type || 'contact').toLowerCase()] || 'General Contact';
       const rawLoc = String(l.location_preference || 'Manchester');
       const branch = rawLoc.toLowerCase().includes('hermon') ? 'Hermon Branch' : 'Manchester Branch';
       const stage = l.status || 'New';
 
+      const srcId = `src:${srcLabel}`;
       const tId = `lt:${tLabel}`;
       const bId = `br:${branch}`;
       const sId = `st:${stage}`;
 
-      addNode(tId, tLabel, 0, typeColors[tLabel] || '#475569');
-      addNode(bId, branch, 1, branch.startsWith('Hermon') ? '#0f766e' : '#1e3a5f');
-      addNode(sId, stage, 2, stageColors[stage] || '#64748b', { sortOrder: stageOrder[stage] ?? 9 });
+      addNode(srcId, srcLabel, 0, TRAFFIC_SOURCE_COLORS[srcLabel] || '#1e3a5f');
+      addNode(tId, tLabel, 1, typeColors[tLabel] || '#475569');
+      addNode(bId, branch, 2, branch.startsWith('Hermon') ? '#0f766e' : '#1e3a5f');
+      addNode(sId, stage, 3, stageColors[stage] || '#64748b', { sortOrder: stageOrder[stage] ?? 9 });
 
+      addLink(srcId, tId);
       addLink(tId, bId);
       addLink(bId, sId);
     }
@@ -1233,15 +1407,131 @@
 
     return {
       id: 'lead-pipeline',
-      columns: ['Inquiry Source', 'Assigned Branch', 'Pipeline Stage'],
+      columns: ['Traffic Source', 'Inquiry Type', 'Assigned Branch', 'Pipeline Stage'],
       nodes: Array.from(nodesMap.values()),
       links,
       valueType: 'count',
       unitSingular: 'lead',
       unitPlural: 'leads',
       width: 1040,
-      height: 390
+      height: 410
     };
+  }
+
+  function getSampleTrafficReportData() {
+    return {
+      trafficSources: [
+        { source: 'Google Organic', channelGroup: 'Organic Search', sessions: 182, sharePct: 34.9, pageviews: 618, pagesPerSession: 3.4, unitViews: 146, phoneClicks: 56, priceSheetClicks: 18, leadSubmits: 34, highIntentSessions: 128, intentRatePct: 70.3, conversionRatePct: 49.5 },
+        { source: 'Direct', channelGroup: 'Direct Entry', sessions: 116, sharePct: 22.2, pageviews: 336, pagesPerSession: 2.9, unitViews: 64, phoneClicks: 36, priceSheetClicks: 42, leadSubmits: 12, highIntentSessions: 78, intentRatePct: 67.2, conversionRatePct: 41.4 },
+        { source: 'Meta/FB Paid', channelGroup: 'Paid Ads', sessions: 78, sharePct: 14.9, pageviews: 218, pagesPerSession: 2.8, unitViews: 58, phoneClicks: 18, priceSheetClicks: 9, leadSubmits: 32, highIntentSessions: 61, intentRatePct: 78.2, conversionRatePct: 64.1 },
+        { source: 'Google Paid', channelGroup: 'Paid Ads', sessions: 58, sharePct: 11.1, pageviews: 192, pagesPerSession: 3.3, unitViews: 48, phoneClicks: 24, priceSheetClicks: 7, leadSubmits: 18, highIntentSessions: 48, intentRatePct: 82.8, conversionRatePct: 72.4 },
+        { source: 'Meta/FB Organic', channelGroup: 'Organic Social', sessions: 38, sharePct: 7.3, pageviews: 98, pagesPerSession: 2.6, unitViews: 26, phoneClicks: 14, priceSheetClicks: 4, leadSubmits: 5, highIntentSessions: 24, intentRatePct: 63.2, conversionRatePct: 50.0 },
+        { source: 'Website Referral', channelGroup: 'Referrals', sessions: 28, sharePct: 5.4, pageviews: 84, pagesPerSession: 3.0, unitViews: 21, phoneClicks: 14, priceSheetClicks: 3, leadSubmits: 14, highIntentSessions: 21, intentRatePct: 75.0, conversionRatePct: 50.0 },
+        { source: 'SR1 Companies', channelGroup: 'Referrals', sessions: 22, sharePct: 4.2, pageviews: 74, pagesPerSession: 3.4, unitViews: 19, phoneClicks: 6, priceSheetClicks: 5, leadSubmits: 10, highIntentSessions: 17, intentRatePct: 77.3, conversionRatePct: 72.7 }
+      ],
+      topReferrerDomains: [
+        { domain: 'google.com', source: 'Google Organic', sessions: 182, highIntentSessions: 128, phoneClicks: 56, leadSubmits: 34 },
+        { domain: 'm.facebook.com', source: 'Meta/FB Organic', sessions: 38, highIntentSessions: 24, phoneClicks: 14, leadSubmits: 5 },
+        { domain: 'yelp.com', source: 'Website Referral', sessions: 18, highIntentSessions: 14, phoneClicks: 10, leadSubmits: 9 },
+        { domain: 'sr1companies.com', source: 'SR1 Companies', sessions: 22, highIntentSessions: 17, phoneClicks: 6, leadSubmits: 10 },
+        { domain: 'mainebiz.biz', source: 'Website Referral', sessions: 10, highIntentSessions: 7, phoneClicks: 4, leadSubmits: 5 }
+      ],
+      topCampaigns: [
+        { campaign: 'maine_rental_cpc', source: 'Google Paid', utmSource: 'google', utmMedium: 'cpc', sessions: 58, highIntentSessions: 48, phoneClicks: 24, leadSubmits: 18, conversionRatePct: 72.4 },
+        { campaign: 'spring_excavators', source: 'Meta/FB Paid', utmSource: 'facebook', utmMedium: 'paid_social', sessions: 48, highIntentSessions: 38, phoneClicks: 14, leadSubmits: 20, conversionRatePct: 70.8 },
+        { campaign: 'mini_skid_promo', source: 'Meta/FB Paid', utmSource: 'facebook', utmMedium: 'paid_social', sessions: 30, highIntentSessions: 23, phoneClicks: 4, leadSubmits: 12, conversionRatePct: 53.3 }
+      ]
+    };
+  }
+
+  function renderTrafficSourcesDonutAndBars(trafficSources, escapeHtml) {
+    const list = Array.isArray(trafficSources) ? trafficSources : [];
+    const total = list.reduce((s, r) => s + (Number(r.sessions) || 0), 0);
+    if (!list.length || total <= 0) {
+      return `<div class="analytics-empty-box">Traffic source breakdown populates automatically as visitors arrive from Google, Meta/Facebook, Direct entry, and referring websites.</div>`;
+    }
+
+    const radius = 58;
+    const circ = 2 * Math.PI * radius;
+    let offset = 0;
+    const arcs = list
+      .map((item) => {
+        const color = TRAFFIC_SOURCE_COLORS[item.source] || '#64748b';
+        const dash = (item.sessions / total) * circ;
+        const arc = `
+          <circle
+            cx="78"
+            cy="78"
+            r="${radius}"
+            fill="none"
+            stroke="${color}"
+            stroke-width="20"
+            stroke-dasharray="${dash.toFixed(2)} ${(circ - dash).toFixed(2)}"
+            stroke-dashoffset="${(-offset).toFixed(2)}"
+            transform="rotate(-90 78 78)"
+          />
+        `;
+        offset += dash;
+        return arc;
+      })
+      .join('');
+
+    const maxSess = Math.max(1, ...list.map((r) => r.sessions));
+    const barsHtml = list
+      .map((item) => {
+        const color = TRAFFIC_SOURCE_COLORS[item.source] || '#64748b';
+        const pctWidth = Math.max(4, (item.sessions / maxSess) * 100);
+        return `
+          <div class="traffic-bar-row">
+            <div class="traffic-bar-head">
+              <span class="traffic-bar-label">
+                <span class="analytics-ut-swatch" style="background:${color};"></span>
+                <strong>${escapeHtml(item.source)}</strong>
+                <small>${escapeHtml(item.channelGroup || '')}</small>
+              </span>
+              <span class="traffic-bar-nums">
+                <strong>${item.sessions.toLocaleString('en-US')}</strong> sess · ${item.sharePct.toFixed(1)}%
+                ${item.leadSubmits + item.phoneClicks > 0 ? ` · <span class="traffic-conv-chip">${item.leadSubmits} leads / ${item.phoneClicks} calls</span>` : ''}
+              </span>
+            </div>
+            <div class="analytics-hbar-track">
+              <div class="analytics-hbar-fill" style="width:${pctWidth.toFixed(1)}%;background:${color};"></div>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    return `
+      <div class="traffic-mix-layout">
+        <div class="traffic-donut-wrap">
+          <svg viewBox="0 0 156 156" class="traffic-donut-svg" role="img" aria-label="Website traffic source mix">
+            <circle cx="78" cy="78" r="${radius}" fill="none" stroke="#f1f5f9" stroke-width="20" />
+            ${arcs}
+            <text x="78" y="74" text-anchor="middle" class="analytics-donut-num">${total.toLocaleString('en-US')}</text>
+            <text x="78" y="92" text-anchor="middle" class="analytics-donut-lbl">SESSIONS</text>
+          </svg>
+        </div>
+        <div class="traffic-bars-list">${barsHtml}</div>
+      </div>
+    `;
+  }
+
+  function buildTaggedUtmUrl(presetKey, pathStr, campaignName) {
+    const preset = UTM_PRESETS[presetKey] || UTM_PRESETS.meta_paid;
+    const origin = (typeof window !== 'undefined' && window.location && window.location.origin) || 'https://merbuild.com';
+    const cleanPath = String(pathStr || '/').startsWith('/') ? String(pathStr || '/') : '/' + String(pathStr || '');
+    const url = new URL(cleanPath, origin);
+    url.searchParams.set('utm_source', preset.utm_source);
+    url.searchParams.set('utm_medium', preset.utm_medium);
+    const camp = String(campaignName || preset.defaultCampaign || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 60);
+    if (camp) url.searchParams.set('utm_campaign', camp);
+    return url.toString();
   }
 
   // =========================================================================
@@ -1834,41 +2124,60 @@
       }
     }
 
-    // Secondary Sankey (Website Journey / Lead Pipeline / Catalog Capacity)
+    // Secondary Sankey (Traffic → Journey / Channel Attribution / Lead Pipeline / Catalog Capacity)
     let secondarySankeyHtml = '';
     let secondarySankeySvgId = 'visitor-journey';
+    let secondarySankeyDesc =
+      'Traces every website session from Traffic Source (Direct, Google, Meta/FB Paid & Organic, Referrals) → Entry Page → Equipment Interest → Outcome.';
     const hasLiveJourney = Boolean(analyticsData && analyticsData.journeySankey && analyticsData.journeySankey.sessions > 0);
+    const hasLiveSourceDetail = Boolean(analyticsData && analyticsData.sourceDetailSankey && analyticsData.sourceDetailSankey.sessions > 0);
     const hasLiveLeads = leads.length > 0;
 
     if (secondarySankeyView === 'catalog') {
       secondarySankeySvgId = 'fleet-architecture';
+      secondarySankeyDesc = 'Visualizes the published website catalog by Fleet Segment → Equipment Category → Daily Rate Tier, Status, or OEM Brand.';
       secondarySankeyHtml = renderSankeySvg(
         buildFleetSankeyConfig(equipment, fleetWeight, fleetRight, normalizeUnitStatus),
         escapeHtml
       );
     } else if (secondarySankeyView === 'leads') {
       secondarySankeySvgId = 'lead-pipeline';
+      secondarySankeyDesc = 'Traces submitted leads from Traffic Source → Inquiry Type → Assigned Branch (Manchester / Hermon) → Pipeline Stage.';
       if (hasLiveLeads || usePreview) {
-        secondarySankeyHtml = renderSankeySvg(buildLeadPipelineSankeyConfig(leads, !hasLiveLeads && usePreview), escapeHtml);
+        secondarySankeyHtml = renderSankeySvg(buildLeadPipelineSankeyConfig(leads, usePreview || !hasLiveLeads), escapeHtml);
       } else {
         secondarySankeyHtml = `
           <div class="analytics-live-empty">
-            <div class="analytics-live-empty-title">Lead Pipeline Tracking Is Ready</div>
-            <p class="analytics-live-empty-desc">Once website leads arrive, this diagram traces Inquiry Type → Branch → Booked stage automatically.</p>
-            <button type="button" class="admin-btn admin-btn--dark admin-btn--sm" id="analytics-toggle-preview-btn">Preview Sample Pipeline</button>
+            <div class="analytics-live-empty-title">Traffic-Attributed Lead Pipeline Is Ready</div>
+            <p class="analytics-live-empty-desc">Every incoming quote, availability check, and reservation records its traffic source and flows from Source → Inquiry Type → Branch → Booked.</p>
+            <button type="button" class="admin-btn admin-btn--dark admin-btn--sm" data-toggle-traffic-preview="1">Preview Multi-Channel Pipeline</button>
+          </div>
+        `;
+      }
+    } else if (secondarySankeyView === 'attribution') {
+      secondarySankeySvgId = 'traffic-attribution';
+      secondarySankeyDesc = 'Drills into marketing attribution from Channel Group (Paid Ads, Organic Search, Direct, Social, Referrals) → Traffic Source → Referring Domain or UTM Campaign → Outcome.';
+      if (hasLiveSourceDetail || usePreview) {
+        secondarySankeyHtml = renderSankeySvg(buildSourceAttributionSankeyConfig(analyticsData, usePreview || !hasLiveSourceDetail), escapeHtml);
+      } else {
+        secondarySankeyHtml = `
+          <div class="analytics-live-empty">
+            <div class="analytics-live-empty-title">Channel &amp; Campaign Attribution Is Active</div>
+            <p class="analytics-live-empty-desc">Tracks Direct entry, Google Organic/Paid, Meta/FB Organic/Paid, referring domains, and UTM campaigns automatically.</p>
+            <button type="button" class="admin-btn admin-btn--dark admin-btn--sm" data-toggle-traffic-preview="1">Preview Multi-Channel Attribution</button>
           </div>
         `;
       }
     } else {
       secondarySankeySvgId = 'visitor-journey';
       if (hasLiveJourney || usePreview) {
-        secondarySankeyHtml = renderSankeySvg(buildJourneySankeyConfig(analyticsData, !hasLiveJourney && usePreview), escapeHtml);
+        secondarySankeyHtml = renderSankeySvg(buildJourneySankeyConfig(analyticsData, usePreview || !hasLiveJourney), escapeHtml);
       } else {
         secondarySankeyHtml = `
           <div class="analytics-live-empty">
             <div class="analytics-live-empty-title">First-Party Visitor Telemetry Is Active</div>
-            <p class="analytics-live-empty-desc">Every visit, homepage category click, unit view, phone call tap, and price sheet click is logged automatically.</p>
-            <button type="button" class="admin-btn admin-btn--dark admin-btn--sm" id="analytics-toggle-preview-btn">Preview Sample Journey</button>
+            <p class="analytics-live-empty-desc">Every visit, traffic source, homepage category click, unit view, phone call tap, and price sheet click is logged automatically.</p>
+            <button type="button" class="admin-btn admin-btn--dark admin-btn--sm" data-toggle-traffic-preview="1">Preview Multi-Channel Journey</button>
           </div>
         `;
       }
@@ -2054,12 +2363,217 @@
           .join('')
       : `<span class="analytics-mini-pill">Populates on first visit</span>`;
 
+    const sampleTraffic = getSampleTrafficReportData();
+    const liveTrafficSources = (analyticsData && analyticsData.trafficSources) || [];
+    const liveRefDomains = (analyticsData && analyticsData.topReferrerDomains) || [];
+    const liveCampaigns = (analyticsData && analyticsData.topCampaigns) || [];
+
+    const activeTrafficSources = usePreview ? sampleTraffic.trafficSources : liveTrafficSources;
+    const activeRefDomains = usePreview ? sampleTraffic.topReferrerDomains : liveRefDomains;
+    const activeCampaigns = usePreview ? sampleTraffic.topCampaigns : liveCampaigns;
+    const topTrafficChannel = liveTrafficSources[0] || null;
+    const trafficSubTab = state.adminTrafficSubTab || 'channels';
+    const utmPresetKey = state.adminUtmPreset || 'meta_paid';
+    const utmPreset = UTM_PRESETS[utmPresetKey] || UTM_PRESETS.meta_paid;
+    const utmPath = state.adminUtmPath || '/';
+    const utmCampaign = state.adminUtmCampaign || '';
+    const generatedUtmUrl = buildTaggedUtmUrl(utmPresetKey, utmPath, utmCampaign);
+
+    const trafficSourceRowsHtml = activeTrafficSources.length
+      ? activeTrafficSources
+          .map((t) => {
+            const color = TRAFFIC_SOURCE_COLORS[t.source] || '#64748b';
+            return `
+              <tr>
+                <td>
+                  <span style="display:inline-flex;align-items:center;gap:8px;">
+                    <span class="analytics-ut-swatch" style="background:${color};"></span>
+                    <span>
+                      <strong>${escapeHtml(t.source)}</strong>
+                      <small style="display:block;color:#64748b;font-size:11px;">${escapeHtml(t.channelGroup || '')}</small>
+                    </span>
+                  </span>
+                </td>
+                <td class="num"><strong>${t.sessions.toLocaleString('en-US')}</strong></td>
+                <td class="num">${t.sharePct.toFixed(1)}%</td>
+                <td class="num">${t.pageviews.toLocaleString('en-US')}</td>
+                <td class="num">${t.pagesPerSession.toFixed(1)}</td>
+                <td class="num">${t.unitViews.toLocaleString('en-US')}</td>
+                <td class="num">${t.phoneClicks}</td>
+                <td class="num">${t.leadSubmits}</td>
+                <td class="num"><span class="analytics-mini-pill">${t.intentRatePct.toFixed(0)}%</span></td>
+                <td class="num"><strong>${t.conversionRatePct.toFixed(1)}%</strong></td>
+              </tr>
+            `;
+          })
+          .join('')
+      : `<tr><td colspan="10" style="text-align:center;color:#64748b;padding:24px;">No website sessions recorded in this timeframe yet. Traffic from Direct, Google, Meta/Facebook, and Referrals is tracked automatically.</td></tr>`;
+
+    const refDomainRowsHtml = activeRefDomains.length
+      ? activeRefDomains
+          .map((d) => {
+            const color = TRAFFIC_SOURCE_COLORS[d.source] || '#64748b';
+            return `
+              <tr>
+                <td><strong>${escapeHtml(d.domain)}</strong></td>
+                <td>
+                  <span class="traffic-channel-badge" style="border-color:${color};color:${color};">${escapeHtml(d.source)}</span>
+                </td>
+                <td class="num"><strong>${d.sessions}</strong></td>
+                <td class="num">${d.highIntentSessions}</td>
+                <td class="num">${d.phoneClicks}</td>
+                <td class="num"><strong>${d.leadSubmits}</strong></td>
+              </tr>
+            `;
+          })
+          .join('')
+      : `<tr><td colspan="6" style="text-align:center;color:#64748b;padding:22px;">No external referring websites captured in this window yet. Visits from Google, Facebook, SR1 Companies, Yelp, or other sites will list their exact domain here.</td></tr>`;
+
+    const campaignRowsHtml = activeCampaigns.length
+      ? activeCampaigns
+          .map((c) => {
+            const color = TRAFFIC_SOURCE_COLORS[c.source] || '#64748b';
+            return `
+              <tr>
+                <td><strong>${escapeHtml(c.campaign)}</strong></td>
+                <td>
+                  <span class="traffic-channel-badge" style="border-color:${color};color:${color};">${escapeHtml(c.source)}</span>
+                </td>
+                <td><span style="font-size:12px;color:#475569;">${escapeHtml(c.utmSource || '—')} / ${escapeHtml(c.utmMedium || '—')}</span></td>
+                <td class="num"><strong>${c.sessions}</strong></td>
+                <td class="num">${c.phoneClicks}</td>
+                <td class="num"><strong>${c.leadSubmits}</strong></td>
+                <td class="num"><strong>${c.conversionRatePct.toFixed(1)}%</strong></td>
+              </tr>
+            `;
+          })
+          .join('')
+      : `<tr><td colspan="7" style="text-align:center;color:#64748b;padding:22px;">No UTM campaigns captured yet. Use the <strong>Campaign Link Builder</strong> tab to generate tagged URLs for Meta/FB Paid Ads, Google Ads, or Email campaigns.</td></tr>`;
+
+    const trafficTabBodyHtml =
+      trafficSubTab === 'domains'
+        ? `
+          <div class="analytics-table-scroll">
+            <table class="analytics-data-table">
+              <thead>
+                <tr>
+                  <th>Referring Website / Domain</th>
+                  <th>Assigned Channel</th>
+                  <th class="num">Sessions</th>
+                  <th class="num">High-Intent Sess</th>
+                  <th class="num">Phone Clicks</th>
+                  <th class="num">Leads</th>
+                </tr>
+              </thead>
+              <tbody>${refDomainRowsHtml}</tbody>
+            </table>
+          </div>
+        `
+        : trafficSubTab === 'campaigns'
+          ? `
+            <div class="analytics-table-scroll">
+              <table class="analytics-data-table">
+                <thead>
+                  <tr>
+                    <th>Campaign Name (utm_campaign)</th>
+                    <th>Channel</th>
+                    <th>Source / Medium</th>
+                    <th class="num">Sessions</th>
+                    <th class="num">Phone Clicks</th>
+                    <th class="num">Leads</th>
+                    <th class="num">Conv. Rate</th>
+                  </tr>
+                </thead>
+                <tbody>${campaignRowsHtml}</tbody>
+              </table>
+            </div>
+          `
+          : trafficSubTab === 'utm_builder'
+            ? `
+              <div class="utm-builder-panel">
+                <div class="utm-builder-grid">
+                  <div class="utm-field">
+                    <label for="utm-preset-select">Marketing Channel Preset</label>
+                    <select id="utm-preset-select" class="admin-select">
+                      ${Object.entries(UTM_PRESETS)
+                        .map(
+                          ([k, p]) =>
+                            `<option value="${escapeHtml(k)}" ${utmPresetKey === k ? 'selected' : ''}>${escapeHtml(p.label)} → ${escapeHtml(p.channel)}</option>`
+                        )
+                        .join('')}
+                    </select>
+                  </div>
+                  <div class="utm-field">
+                    <label for="utm-path-select">Destination Page</label>
+                    <select id="utm-path-select" class="admin-select">
+                      <option value="/" ${utmPath === '/' ? 'selected' : ''}>Homepage (/)</option>
+                      <option value="/inventory" ${utmPath === '/inventory' ? 'selected' : ''}>All Rental Equipment (/inventory)</option>
+                      <option value="/inventory?category=Excavators" ${utmPath === '/inventory?category=Excavators' ? 'selected' : ''}>Excavators</option>
+                      <option value="/inventory?category=Mini%20Skid%20Steers" ${utmPath === '/inventory?category=Mini%20Skid%20Steers' ? 'selected' : ''}>Mini Skid Steers</option>
+                      <option value="/inventory?category=Compact%20Track%20Loaders" ${utmPath === '/inventory?category=Compact%20Track%20Loaders' ? 'selected' : ''}>Compact Track Loaders</option>
+                      <option value="/inventory?category=Boom%20Lifts%20(Self%20Propelled)" ${utmPath === '/inventory?category=Boom%20Lifts%20(Self%20Propelled)' ? 'selected' : ''}>Boom Lifts</option>
+                      <option value="/price-sheet" ${utmPath === '/price-sheet' ? 'selected' : ''}>Price Sheet (/price-sheet)</option>
+                      <option value="/reserve" ${utmPath === '/reserve' ? 'selected' : ''}>Reserve Equipment (/reserve)</option>
+                    </select>
+                  </div>
+                  <div class="utm-field">
+                    <label for="utm-campaign-input">Campaign Name (Optional)</label>
+                    <input
+                      type="text"
+                      id="utm-campaign-input"
+                      class="admin-search-input"
+                      placeholder="${escapeHtml(utmPreset.defaultCampaign)}"
+                      value="${escapeHtml(utmCampaign)}"
+                    />
+                  </div>
+                </div>
+                <div class="utm-output-box">
+                  <div class="utm-output-meta">
+                    <span class="traffic-channel-badge" style="border-color:${TRAFFIC_SOURCE_COLORS[utmPreset.channel] || '#1e3a5f'};color:${TRAFFIC_SOURCE_COLORS[utmPreset.channel] || '#1e3a5f'};">Tracked as: ${escapeHtml(utmPreset.channel)}</span>
+                    <span>${escapeHtml(utmPreset.tip)}</span>
+                  </div>
+                  <div class="utm-output-row">
+                    <input type="text" id="utm-generated-url" class="utm-url-input" readonly value="${escapeHtml(generatedUtmUrl)}" aria-label="Generated campaign tracking URL" />
+                    <button type="button" class="admin-btn admin-btn--primary admin-btn--sm" id="utm-copy-btn">📋 Copy Tagged URL</button>
+                  </div>
+                </div>
+                <div class="utm-auto-note">
+                  <strong>Automatic Detection Active:</strong> Even without UTMs, the site automatically classifies <strong>Direct Entry</strong>, <strong>Google Organic</strong>, <strong>Google Paid</strong> (<code>gclid</code>/<code>gbraid</code>/<code>wbraid</code>), <strong>Meta/FB Organic</strong> (<code>facebook.com</code>/<code>instagram.com</code>/bare <code>fbclid</code>), <strong>Meta/FB Paid</strong> (paid UTMs or Meta <code>ad_id</code>/<code>campaign_id</code>), <strong>SR1 Companies</strong>, and <strong>Website Referrals</strong> (logging the exact referring domain).
+                </div>
+              </div>
+            `
+            : `
+              ${renderTrafficSourcesDonutAndBars(activeTrafficSources, escapeHtml)}
+              <div class="analytics-table-scroll" style="margin-top:18px;">
+                <table class="analytics-data-table">
+                  <thead>
+                    <tr>
+                      <th>Traffic Source</th>
+                      <th class="num">Sessions</th>
+                      <th class="num">Share</th>
+                      <th class="num">Pageviews</th>
+                      <th class="num">Pgs / Sess</th>
+                      <th class="num">Unit Views</th>
+                      <th class="num">Phone Clicks</th>
+                      <th class="num">Leads</th>
+                      <th class="num">Intent %</th>
+                      <th class="num">Conv %</th>
+                    </tr>
+                  </thead>
+                  <tbody>${trafficSourceRowsHtml}</tbody>
+                </table>
+              </div>
+            `;
+
     const refChipsHtml = referrers.length
       ? referrers
-          .slice(0, 5)
-          .map((r) => `<span class="analytics-mini-pill">${escapeHtml(r.source)}: <strong>${r.sessions}</strong></span>`)
+          .slice(0, 6)
+          .map((r) => {
+            const c = TRAFFIC_SOURCE_COLORS[r.source] || '#475569';
+            return `<span class="analytics-mini-pill"><span class="analytics-status-dot" style="background:${c};"></span>${escapeHtml(r.source)}: <strong>${r.sessions}</strong></span>`;
+          })
           .join('')
-      : `<span class="analytics-mini-pill">Direct · Google · Social</span>`;
+      : `<span class="analytics-mini-pill">Direct · Google · Meta/FB · Referrals</span>`;
 
     const wowBadgeHtml =
       crmSummary.wowRevenuePct !== null && crmSummary.wowRevenuePct !== undefined
@@ -2185,7 +2699,11 @@
           <div class="analytics-kpi">
             <span class="analytics-kpi-label">Site Traffic &amp; Leads (${range.toUpperCase()})</span>
             <strong class="analytics-kpi-val">${summary.uniqueSessions.toLocaleString('en-US')} <small>sess</small></strong>
-            <span class="analytics-kpi-sub">${summary.highIntentActions} intent actions · ${bookedLeads}/${totalLeads} leads (${leadConvPct}%)</span>
+            <span class="analytics-kpi-sub">${
+              topTrafficChannel
+                ? `Top: ${escapeHtml(topTrafficChannel.source)} (${topTrafficChannel.sharePct.toFixed(0)}%) · `
+                : ''
+            }${summary.highIntentActions} intent · ${bookedLeads}/${totalLeads} leads (${leadConvPct}%)</span>
           </div>
         </div>
 
@@ -2467,19 +2985,25 @@
           </div>
         </section>
 
-        <!-- SECTION 5: WEBSITE FUNNEL SANKEY + DIGITAL TELEMETRY & CATALOG HEALTH -->
+        <!-- SECTION 5: WEBSITE TRAFFIC ACQUISITION SANKEY + ATTRIBUTION REPORTING -->
         <section class="admin-card analytics-card">
           <div class="analytics-card-head">
             <div>
-              <h3>Website Conversion Funnel &amp; Catalog Architecture Sankey</h3>
-              <p class="analytics-card-sub">
-                Switch between first-party Visitor Journey, incoming Lead Pipeline, and published Website Catalog pricing architecture.
-              </p>
+              <div class="analytics-title-inline">
+                <h3>Website Traffic Sources &amp; Conversion Funnel Sankey</h3>
+                ${
+                  usePreview && secondarySankeyView !== 'catalog'
+                    ? `<span class="analytics-mini-pill" style="background:#fef3c7;color:#92400e;border-color:#fde68a;">Sample Preview</span>`
+                    : `<span class="analytics-live-badge">Live Telemetry · ${range.toUpperCase()}</span>`
+                }
+              </div>
+              <p class="analytics-card-sub">${escapeHtml(secondarySankeyDesc)}</p>
             </div>
             <div class="analytics-card-controls">
               <div class="analytics-segmented" role="group" aria-label="Website Sankey mode">
-                <button type="button" class="analytics-seg-btn ${secondarySankeyView === 'journey' ? 'active' : ''}" data-sec-sankey="journey">Visitor Journey</button>
-                <button type="button" class="analytics-seg-btn ${secondarySankeyView === 'leads' ? 'active' : ''}" data-sec-sankey="leads">Lead Pipeline</button>
+                <button type="button" class="analytics-seg-btn ${secondarySankeyView === 'journey' ? 'active' : ''}" data-sec-sankey="journey">Traffic → Journey</button>
+                <button type="button" class="analytics-seg-btn ${secondarySankeyView === 'attribution' ? 'active' : ''}" data-sec-sankey="attribution">Channel → Campaign</button>
+                <button type="button" class="analytics-seg-btn ${secondarySankeyView === 'leads' ? 'active' : ''}" data-sec-sankey="leads">Traffic → Leads</button>
                 <button type="button" class="analytics-seg-btn ${secondarySankeyView === 'catalog' ? 'active' : ''}" data-sec-sankey="catalog">Catalog Capacity</button>
               </div>
               ${
@@ -2496,13 +3020,58 @@
                       <option value="make" ${fleetRight === 'make' ? 'selected' : ''}>By OEM Brand</option>
                     </select>
                   `
-                  : ''
+                  : `
+                    <button type="button" class="admin-btn admin-btn--sm" data-toggle-traffic-preview="1" title="Toggle multi-channel sample preview">
+                      ${usePreview ? '← Back to Live Data' : '👁 Preview Multi-Channel'}
+                    </button>
+                  `
               }
               <button type="button" class="admin-btn admin-btn--sm" data-download-svg="${escapeHtml(secondarySankeySvgId)}">Export SVG</button>
             </div>
           </div>
           <div class="analytics-card-body analytics-sankey-body">
             ${secondarySankeyHtml}
+          </div>
+        </section>
+
+        <!-- SECTION 5B: TRAFFIC SOURCES, REFERRING WEBSITES & CAMPAIGN ATTRIBUTION REPORT -->
+        <section class="admin-card analytics-card">
+          <div class="analytics-card-head">
+            <div>
+              <div class="analytics-title-inline">
+                <h3>Website Traffic Sources &amp; Marketing Attribution</h3>
+                ${
+                  usePreview
+                    ? `<span class="analytics-mini-pill" style="background:#fef3c7;color:#92400e;border-color:#fde68a;">Sample Preview</span>`
+                    : ''
+                }
+              </div>
+              <p class="analytics-card-sub">
+                Tracks Direct entry, Google Organic &amp; Paid, Meta/FB Organic &amp; Paid, SR1 Companies, external website referrals, and UTM campaigns through to calls &amp; leads.
+              </p>
+            </div>
+            <div class="analytics-card-controls">
+              <div class="analytics-segmented" role="group" aria-label="Traffic attribution report view">
+                <button type="button" class="analytics-seg-btn ${trafficSubTab === 'channels' ? 'active' : ''}" data-traffic-tab="channels">Channels</button>
+                <button type="button" class="analytics-seg-btn ${trafficSubTab === 'domains' ? 'active' : ''}" data-traffic-tab="domains">Referring Sites (${activeRefDomains.length})</button>
+                <button type="button" class="analytics-seg-btn ${trafficSubTab === 'campaigns' ? 'active' : ''}" data-traffic-tab="campaigns">Campaigns (${activeCampaigns.length})</button>
+                <button type="button" class="analytics-seg-btn ${trafficSubTab === 'utm_builder' ? 'active' : ''}" data-traffic-tab="utm_builder">🔗 Link Builder</button>
+              </div>
+              <div class="analytics-segmented" role="group" aria-label="Traffic attribution timeframe">
+                ${['7d', '30d', '90d', 'all']
+                  .map(
+                    (r) => `
+                    <button type="button" class="analytics-seg-btn ${range === r ? 'active' : ''}" data-analytics-range="${r}">
+                      ${r === 'all' ? 'All' : r.toUpperCase()}
+                    </button>
+                  `
+                  )
+                  .join('')}
+              </div>
+            </div>
+          </div>
+          <div class="analytics-card-body">
+            ${trafficTabBodyHtml}
           </div>
         </section>
 
@@ -2842,6 +3411,56 @@
       rows.push(`"LEAD_SUBMITS","${s.leadSubmits}"`);
     }
 
+    // Section 4: Website Traffic Sources & Attribution
+    if (analyticsData && Array.isArray(analyticsData.trafficSources) && analyticsData.trafficSources.length) {
+      rows.push('');
+      rows.push('"=== WEBSITE TRAFFIC SOURCES & ATTRIBUTION ==="');
+      rows.push(
+        ['traffic_source', 'channel_group', 'sessions', 'share_pct', 'pageviews', 'pages_per_session', 'unit_views', 'phone_clicks', 'lead_submits', 'intent_rate_pct', 'conversion_rate_pct'].join(',')
+      );
+      for (const t of analyticsData.trafficSources) {
+        rows.push(
+          [
+            t.source,
+            t.channelGroup,
+            t.sessions,
+            t.sharePct.toFixed(1),
+            t.pageviews,
+            t.pagesPerSession.toFixed(1),
+            t.unitViews,
+            t.phoneClicks,
+            t.leadSubmits,
+            t.intentRatePct.toFixed(1),
+            t.conversionRatePct.toFixed(1)
+          ]
+            .map(csvCell)
+            .join(',')
+        );
+      }
+    }
+
+    if (analyticsData && Array.isArray(analyticsData.topReferrerDomains) && analyticsData.topReferrerDomains.length) {
+      rows.push('');
+      rows.push('"=== TOP REFERRING DOMAINS ==="');
+      rows.push(['domain', 'channel', 'sessions', 'high_intent_sessions', 'phone_clicks', 'lead_submits'].join(','));
+      for (const d of analyticsData.topReferrerDomains) {
+        rows.push([d.domain, d.source, d.sessions, d.highIntentSessions, d.phoneClicks, d.leadSubmits].map(csvCell).join(','));
+      }
+    }
+
+    if (analyticsData && Array.isArray(analyticsData.topCampaigns) && analyticsData.topCampaigns.length) {
+      rows.push('');
+      rows.push('"=== TOP UTM CAMPAIGNS ==="');
+      rows.push(['campaign', 'channel', 'utm_source', 'utm_medium', 'sessions', 'phone_clicks', 'lead_submits', 'conversion_rate_pct'].join(','));
+      for (const c of analyticsData.topCampaigns) {
+        rows.push(
+          [c.campaign, c.source, c.utmSource, c.utmMedium, c.sessions, c.phoneClicks, c.leadSubmits, c.conversionRatePct.toFixed(1)]
+            .map(csvCell)
+            .join(',')
+        );
+      }
+    }
+
     const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -2968,11 +3587,62 @@
       });
     }
 
-    const previewBtn = document.getElementById('analytics-toggle-preview-btn');
-    if (previewBtn) {
-      previewBtn.addEventListener('click', () => {
+    // Multi-channel Traffic Sample Preview toggle
+    document.querySelectorAll('[data-toggle-traffic-preview]').forEach((btn) => {
+      btn.addEventListener('click', () => {
         state.adminAnalyticsPreview = !state.adminAnalyticsPreview;
         rerender();
+      });
+    });
+
+    // Traffic Attribution sub-tabs (Channels / Referring Sites / Campaigns / Link Builder)
+    document.querySelectorAll('[data-traffic-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.adminTrafficSubTab = btn.getAttribute('data-traffic-tab');
+        rerender();
+      });
+    });
+
+    // UTM Campaign Link Builder controls
+    const utmPresetSel = document.getElementById('utm-preset-select');
+    if (utmPresetSel) {
+      utmPresetSel.addEventListener('change', (e) => {
+        state.adminUtmPreset = e.target.value;
+        rerender();
+      });
+    }
+    const utmPathSel = document.getElementById('utm-path-select');
+    if (utmPathSel) {
+      utmPathSel.addEventListener('change', (e) => {
+        state.adminUtmPath = e.target.value;
+        rerender();
+      });
+    }
+    const utmCampInput = document.getElementById('utm-campaign-input');
+    const utmUrlOut = document.getElementById('utm-generated-url');
+    if (utmCampInput) {
+      utmCampInput.addEventListener('input', (e) => {
+        state.adminUtmCampaign = e.target.value;
+        if (utmUrlOut) {
+          utmUrlOut.value = buildTaggedUtmUrl(state.adminUtmPreset || 'meta_paid', state.adminUtmPath || '/', state.adminUtmCampaign);
+        }
+      });
+    }
+    const utmCopyBtn = document.getElementById('utm-copy-btn');
+    if (utmCopyBtn && utmUrlOut) {
+      utmCopyBtn.addEventListener('click', async () => {
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(utmUrlOut.value);
+          } else {
+            utmUrlOut.select();
+            document.execCommand('copy');
+          }
+          if (showToast) showToast('Tagged tracking URL copied to clipboard!');
+        } catch {
+          utmUrlOut.select();
+          if (showToast) showToast('URL selected — press Ctrl/Cmd+C to copy.');
+        }
       });
     }
 
