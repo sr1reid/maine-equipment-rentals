@@ -114,7 +114,7 @@ button, input, select, textarea {
   align-items: center;
   gap: 5px;
   padding: 10px 14px;
-  color: var(--mer-white);
+  color: #e01b1b;
   font-family: var(--font-heading);
   font-weight: 700;
   font-size: 16px;
@@ -131,20 +131,23 @@ button, input, select, textarea {
 .nav-link:hover,
 .nav-item:hover > .nav-link,
 .nav-link.active {
-  border-bottom-color: var(--mer-white);
-  color: #f0f0f0;
+  border-bottom-color: #e01b1b;
+  color: #ff4444;
 }
 
 .nav-link--highlight {
   background-color: var(--mer-red);
+  color: var(--mer-white);
   border-radius: 2px;
   padding: 8px 14px;
   border-bottom: none !important;
   margin-left: 4px;
 }
 
-.nav-link--highlight:hover {
+.nav-link--highlight:hover,
+.nav-item:hover > .nav-link--highlight {
   background-color: var(--mer-red-hover);
+  color: var(--mer-white);
 }
 
 .nav-caret {
