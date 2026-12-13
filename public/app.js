@@ -41,7 +41,7 @@ const HOMEPAGE_CATEGORIES = [
 const BRAND_PARTNERS = [
   { name: 'Wacker Neuson', slug: 'wacker-neuson', remote: 'https://www.maineequipmentrentals.com/images/maineequipmentrentals-brand-wacker-neuson.png' },
   { name: 'XCMG', slug: 'xcmg', remote: 'https://www.maineequipmentrentals.com/images/maineequipmentrentals-brand-xcmg.png' },
-  { name: 'TYM Tractors', slug: 'tym-tractors', remote: 'https://www.maineequipmentrentals.com/images/maineequipmentrentals-brand-tym-tractors.png' },
+  { name: 'TYM Tractors', slug: 'tym-tractors', remote: '/images/brands/tym-tractors.png' },
   { name: 'IronCraft', slug: 'ironcraft', remote: 'https://www.maineequipmentrentals.com/images/maineequipmentrentals-brand-ironcraft.png' },
   { name: 'Morbark', slug: 'morbark', remote: 'https://www.maineequipmentrentals.com/images/maineequipmentrentals-brand-morbark.png' },
   { name: 'Toro', slug: 'toro', remote: 'https://www.maineequipmentrentals.com/images/maineequipmentrentals-brand-toro.png' },
@@ -986,7 +986,7 @@ function renderUnitCard(unit) {
             <h2 class="unit-title">
               <a href="${detailUrl}" data-nav="${detailUrl}">${escapeHtml(unit.title)}</a>
             </h2>
-            <p class="unit-summary-specs">${escapeHtml(unit.summary_specs || '')}</p>
+            ${unit.summary_specs && unit.summary_specs.trim() ? `<p class="unit-summary-specs">${escapeHtml(unit.summary_specs)}</p>` : ''}
 
             <div class="unit-specs-grid">
               ${specRows.map(([lbl, val]) => `
