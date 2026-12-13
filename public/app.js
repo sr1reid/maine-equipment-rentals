@@ -655,7 +655,7 @@ function renderUnitCard(unit) {
             <h2 class="unit-title">
               <a href="${detailUrl}" data-nav="${detailUrl}">${escapeHtml(unit.title)}</a>
             </h2>
-            <p class="unit-summary-specs">${escapeHtml(unit.summary_specs || '')}</p>
+            ${unit.summary_specs && unit.summary_specs.trim() ? `<p class="unit-summary-specs">${escapeHtml(unit.summary_specs)}</p>` : ''}
 
             <div class="unit-specs-grid">
               ${specRows.map(([lbl, val]) => `
