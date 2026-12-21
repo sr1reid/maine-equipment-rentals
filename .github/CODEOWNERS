@@ -1,0 +1,3 @@
+# Require repo owner approval for deployment workflows and Cloudflare config
+/.github/ @sr1reid
+/wrangler.toml @sr1reid
