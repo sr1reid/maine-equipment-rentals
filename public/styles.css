@@ -288,23 +288,146 @@ button, input, select, textarea {
   position: relative;
   min-height: 490px;
   background-color: #1b1f24;
-  background-image: url('https://www.maineequipmentrentals.com/images/slideshow/Main-SlideShow/maineequipmentrentals-bg-video.jpg'), url('/images/hero-yard-aerial.svg');
-  background-size: cover;
-  background-position: center;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   padding: 60px 20px 95px;
   text-align: center;
+  overflow: hidden;
+}
+
+.hero-slides {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+}
+
+.hero-slide {
+  position: absolute;
+  inset: 0;
+  background-color: #1b1f24;
+  background-size: cover;
+  background-position: center;
+  opacity: 0;
+  transform: scale(1.2);
+  transform-origin: center center;
+  transition: opacity 0.9s ease-in-out;
+  will-change: opacity;
+}
+
+.hero-slide[data-slide-index="0"] {
+  transform: scale(1.22);
+  transform-origin: 44% 54%;
+}
+
+.hero-slide[data-slide-index="1"] {
+  transform: scale(1.2);
+  transform-origin: 50% 52%;
+}
+
+.hero-slide.is-active {
+  opacity: 1;
 }
 
 .hero-section::before {
   content: "";
   position: absolute;
   inset: 0;
-  background: linear-gradient(180deg, rgba(0,0,0,0.22) 0%, rgba(0,0,0,0.42) 60%, rgba(0,0,0,0.58) 100%);
+  z-index: 1;
+  background: linear-gradient(180deg, rgba(0,0,0,0.26) 0%, rgba(0,0,0,0.44) 60%, rgba(0,0,0,0.6) 100%);
   pointer-events: none;
+}
+
+.hero-carousel-arrow {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 3;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1.5px solid rgba(255, 255, 255, 0.72);
+  background: rgba(12, 13, 13, 0.52);
+  color: var(--mer-white);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  backdrop-filter: blur(4px);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  transition: background 0.18s ease, border-color 0.18s ease, transform 0.18s ease, color 0.18s ease;
+}
+
+.hero-carousel-arrow--prev {
+  left: 18px;
+}
+
+.hero-carousel-arrow--next {
+  right: 18px;
+}
+
+.hero-carousel-arrow:hover,
+.hero-carousel-arrow:focus-visible {
+  background: rgba(12, 13, 13, 0.82);
+  border-color: var(--mer-yellow);
+  color: var(--mer-yellow);
+  transform: translateY(-50%) scale(1.06);
+  outline: none;
+}
+
+.hero-arrow-dot {
+  font-size: 24px;
+  line-height: 1;
+  margin-top: -2px;
+}
+
+.hero-carousel-dots {
+  position: absolute;
+  bottom: 58px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.hero-carousel-dot {
+  width: 10px;
+  height: 10px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1.5px solid rgba(255, 255, 255, 0.85);
+  background: rgba(255, 255, 255, 0.25);
+  cursor: pointer;
+  transition: width 0.2s ease, background 0.2s ease, border-color 0.2s ease;
+}
+
+.hero-carousel-dot.is-active {
+  width: 24px;
+  background: var(--mer-yellow);
+  border-color: var(--mer-yellow);
+}
+
+.hero-carousel-dot:hover {
+  background: rgba(255, 255, 255, 0.65);
+}
+
+@media (max-width: 640px) {
+  .hero-carousel-arrow {
+    width: 32px;
+    height: 32px;
+  }
+
+  .hero-carousel-arrow--prev {
+    left: 10px;
+  }
+
+  .hero-carousel-arrow--next {
+    right: 10px;
+  }
 }
 
 .hero-content {

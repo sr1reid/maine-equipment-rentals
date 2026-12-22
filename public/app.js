@@ -526,9 +526,19 @@ function navigateTo(url, push = true) {
 // VIEW RENDERERS
 // =========================================================
 
+let heroCarouselTimer = null;
+
+function stopHeroCarousel() {
+  if (heroCarouselTimer) {
+    window.clearInterval(heroCarouselTimer);
+    heroCarouselTimer = null;
+  }
+}
+
 function renderView(route) {
   const root = document.getElementById('app-root');
   if (!root) return;
+  stopHeroCarousel();
 
   switch (route.view) {
     case 'home':
@@ -664,7 +674,19 @@ function renderHomeView() {
 
   return `
     <!-- HERO SECTION -->
-    <section class="hero-section">
+    <section class="hero-section" id="hero-carousel" aria-roledescription="carousel" aria-label="Maine Equipment Rentals Yard Showcase">
+      <div class="hero-slides">
+        <div class="hero-slide is-active" data-slide-index="0" style="background-image: url('/images/hero/hero-yard-1.jpg'), url('/images/hero-yard-aerial.svg');" role="group" aria-roledescription="slide" aria-label="1 of 2"></div>
+        <div class="hero-slide" data-slide-index="1" style="background-image: url('/images/hero/hero-yard-2.jpg'), url('/images/hero-yard-aerial.svg');" role="group" aria-roledescription="slide" aria-label="2 of 2" aria-hidden="true"></div>
+      </div>
+
+      <button type="button" class="hero-carousel-arrow hero-carousel-arrow--prev" id="hero-prev-btn" aria-label="Previous hero photo">
+        <span class="hero-arrow-dot" aria-hidden="true">&#8249;</span>
+      </button>
+      <button type="button" class="hero-carousel-arrow hero-carousel-arrow--next" id="hero-next-btn" aria-label="Next hero photo">
+        <span class="hero-arrow-dot" aria-hidden="true">&#8250;</span>
+      </button>
+
       <div class="hero-content">
         <h2 class="hero-title">EQUIPMENT RENTALS</h2>
         <form class="hero-search-form" id="hero-search-form" role="search">
@@ -677,6 +699,11 @@ function renderHomeView() {
           />
           <button type="submit" class="hero-search-btn" aria-label="Search">🔍</button>
         </form>
+      </div>
+
+      <div class="hero-carousel-dots" role="tablist" aria-label="Choose hero photo">
+        <button type="button" class="hero-carousel-dot is-active" data-slide-to="0" role="tab" aria-selected="true" aria-label="Show photo 1"></button>
+        <button type="button" class="hero-carousel-dot" data-slide-to="1" role="tab" aria-selected="false" aria-label="Show photo 2"></button>
       </div>
     </section>
 
@@ -718,6 +745,81 @@ function renderHomeView() {
 }
 
 function bindHomeEvents() {
+  const carousel = document.getElementById('hero-carousel');
+  if (carousel) {
+    const slides = Array.from(carousel.querySelectorAll('.hero-slide'));
+    const dots = Array.from(carousel.querySelectorAll('.hero-carousel-dot'));
+    const prevBtn = document.getElementById('hero-prev-btn');
+    const nextBtn = document.getElementById('hero-next-btn');
+    let currentIndex = 0;
+    let isHovered = false;
+    const INTERVAL_MS = 5000;
+
+    const showSlide = (nextIdx) => {
+      if (!slides.length) return;
+      currentIndex = (nextIdx + slides.length) % slides.length;
+      slides.forEach((slide, i) => {
+        const active = i === currentIndex;
+        slide.classList.toggle('is-active', active);
+        if (active) {
+          slide.removeAttribute('aria-hidden');
+        } else {
+          slide.setAttribute('aria-hidden', 'true');
+        }
+      });
+      dots.forEach((dot, i) => {
+        const active = i === currentIndex;
+        dot.classList.toggle('is-active', active);
+        dot.setAttribute('aria-selected', active ? 'true' : 'false');
+      });
+    };
+
+    const startAutoRotate = () => {
+      stopHeroCarousel();
+      if (isHovered || slides.length < 2) return;
+      heroCarouselTimer = window.setInterval(() => {
+        if (!document.body.contains(carousel)) {
+          stopHeroCarousel();
+          return;
+        }
+        showSlide(currentIndex + 1);
+      }, INTERVAL_MS);
+    };
+
+    if (prevBtn) {
+      prevBtn.addEventListener('click', () => {
+        showSlide(currentIndex - 1);
+        startAutoRotate();
+      });
+    }
+    if (nextBtn) {
+      nextBtn.addEventListener('click', () => {
+        showSlide(currentIndex + 1);
+        startAutoRotate();
+      });
+    }
+    dots.forEach((dot) => {
+      dot.addEventListener('click', () => {
+        const target = parseInt(dot.getAttribute('data-slide-to'), 10);
+        if (!Number.isNaN(target)) {
+          showSlide(target);
+          startAutoRotate();
+        }
+      });
+    });
+
+    carousel.addEventListener('mouseenter', () => {
+      isHovered = true;
+      stopHeroCarousel();
+    });
+    carousel.addEventListener('mouseleave', () => {
+      isHovered = false;
+      startAutoRotate();
+    });
+
+    startAutoRotate();
+  }
+
   const searchForm = document.getElementById('hero-search-form');
   if (searchForm) {
     searchForm.addEventListener('submit', (e) => {
