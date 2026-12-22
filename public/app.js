@@ -1012,7 +1012,7 @@ function renderUnitCard(unit) {
 
         <div class="unit-actions-bar">
           <button type="button" class="unit-action-btn" data-open-lead="availability" data-unit-id="${unit.id}">
-            <span>📅</span> CHECK AVAILABILITY
+            <span>📅</span> BOOK NOW
           </button>
           <button type="button" class="unit-action-btn" data-open-lead="contact" data-unit-id="${unit.id}">
             <span>✉️</span> CONTACT US
@@ -1332,7 +1332,7 @@ function renderDetailView(idOrOid) {
 
           <div class="detail-cta-stack">
             <button type="button" class="detail-stack-btn" data-open-lead="availability" data-unit-id="${unit.id}">
-              <span>📅 CHECK AVAILABILITY</span> <span>&#9654;</span>
+              <span>📅 BOOK NOW</span> <span>&#9654;</span>
             </button>
             <button type="button" class="detail-stack-btn" data-open-lead="contact" data-unit-id="${unit.id}">
               <span>✉️ CONTACT US</span> <span>&#9654;</span>
@@ -2341,7 +2341,7 @@ function openLeadModal(leadType, unitId) {
   });
   const titles = {
     quote: 'Get A Quote',
-    availability: 'Check Availability',
+    availability: 'Book Now',
     contact: 'Contact Us About This Machine'
   };
   titleEl.textContent = titles[leadType] || 'Get A Quote';
