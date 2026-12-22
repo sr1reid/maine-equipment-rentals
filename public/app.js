@@ -999,9 +999,6 @@ function renderUnitCard(unit) {
           </div>
 
           <div class="unit-rates-col">
-            <button type="button" class="click-quote-link" data-open-lead="quote" data-unit-id="${unit.id}">
-              Click for Quote!
-            </button>
             <div class="rate-line">Daily: ${fmtMoney(unit.daily_rate)}</div>
             <div class="rate-line">Weekly: ${fmtMoney(unit.weekly_rate)}</div>
             <div class="rate-line">Weekend: ${fmtMoney(unit.weekend_rate)}</div>
