@@ -1,3 +1,5 @@
-# Require repo owner approval for deployment workflows and Cloudflare config
+# Require repo owner approval for deployment workflows, Cloudflare config, and package scripts
 /.github/ @sr1reid
 /wrangler.toml @sr1reid
+/package.json @sr1reid
+/package-lock.json @sr1reid
