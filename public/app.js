@@ -1800,12 +1800,12 @@ const MER_LOCATIONS = {
 };
 
 const MER_STORE_HOURS = [
-  { day: 'Monday', hours: '7:00 AM – 5:00 PM' },
-  { day: 'Tuesday', hours: '7:00 AM – 5:00 PM' },
-  { day: 'Wednesday', hours: '7:00 AM – 5:00 PM' },
-  { day: 'Thursday', hours: '7:00 AM – 5:00 PM' },
-  { day: 'Friday', hours: '7:00 AM – 5:00 PM' },
-  { day: 'Saturday', hours: '7:00 AM – 11:00 AM' },
+  { day: 'Monday', hours: '7:00 AM – 4:00 PM' },
+  { day: 'Tuesday', hours: '7:00 AM – 4:00 PM' },
+  { day: 'Wednesday', hours: '7:00 AM – 4:00 PM' },
+  { day: 'Thursday', hours: '7:00 AM – 4:00 PM' },
+  { day: 'Friday', hours: '7:00 AM – 4:00 PM' },
+  { day: 'Saturday', hours: 'Closed' },
   { day: 'Sunday', hours: 'Closed' }
 ];
 
@@ -1825,28 +1825,19 @@ function getBranchOpenStatus() {
     const minute = Number(map.minute || 0);
     const mins = hour * 60 + minute;
 
-    if (day === 'Sunday') {
-      return { isOpen: false, label: 'Closed · Opens Mon 7:00 AM', today: day, bucket: 'sun' };
+    if (day === 'Sunday' || day === 'Saturday') {
+      return { isOpen: false, label: 'Closed · Opens Mon 7:00 AM', today: day, bucket: day === 'Sunday' ? 'sun' : 'sat' };
     }
-    if (day === 'Saturday') {
-      if (mins >= 420 && mins < 660) {
-        return { isOpen: true, label: 'Open Now · Closes 11:00 AM', today: day, bucket: 'sat' };
-      }
-      if (mins < 420) {
-        return { isOpen: false, label: 'Closed · Opens Today 7:00 AM', today: day, bucket: 'sat' };
-      }
-      return { isOpen: false, label: 'Closed · Opens Mon 7:00 AM', today: day, bucket: 'sat' };
-    }
-    if (mins >= 420 && mins < 1020) {
-      return { isOpen: true, label: 'Open Now · Closes 5:00 PM', today: day, bucket: 'weekday' };
+    if (mins >= 420 && mins < 960) {
+      return { isOpen: true, label: 'Open Now · Closes 4:00 PM', today: day, bucket: 'weekday' };
     }
     if (mins < 420) {
       return { isOpen: false, label: 'Closed · Opens Today 7:00 AM', today: day, bucket: 'weekday' };
     }
-    const nextOpen = day === 'Friday' ? 'Sat 7:00 AM' : 'Tomorrow 7:00 AM';
+    const nextOpen = day === 'Friday' ? 'Mon 7:00 AM' : 'Tomorrow 7:00 AM';
     return { isOpen: false, label: `Closed · Opens ${nextOpen}`, today: day, bucket: 'weekday' };
   } catch {
-    return { isOpen: false, label: 'Mon–Fri 7–5 · Sat 7–11', today: '', bucket: '' };
+    return { isOpen: false, label: 'Mon–Fri 7–4 · Sat–Sun Closed', today: '', bucket: '' };
   }
 }
 
@@ -1923,11 +1914,11 @@ function renderLocationsOverview() {
           <div class="loc-hours-compact">
             <div class="loc-hours-pill ${status.bucket === 'weekday' ? 'loc-hours-pill--today' : ''}">
               <div class="loc-hours-days">Mon – Fri</div>
-              <div class="loc-hours-time">7:00 AM – 5:00 PM</div>
+              <div class="loc-hours-time">7:00 AM – 4:00 PM</div>
             </div>
             <div class="loc-hours-pill ${status.bucket === 'sat' ? 'loc-hours-pill--today' : ''}">
               <div class="loc-hours-days">Saturday</div>
-              <div class="loc-hours-time">7:00 AM – 11:00 AM</div>
+              <div class="loc-hours-time">Closed</div>
             </div>
             <div class="loc-hours-pill ${status.bucket === 'sun' ? 'loc-hours-pill--today' : ''}">
               <div class="loc-hours-days">Sunday</div>
